@@ -8,3 +8,4 @@ Implementation order: `processor-handoff` (done: [implemented](../implemented-pl
 `figure-extraction` is done: [implemented](../implemented-plans/figure-extraction.md). The `oauth2-upstream-auth` plan is done: [implemented](../implemented-plans/oauth2-upstream-auth.md).
 
 - [media-markdown](media-markdown.md) — combined time-interleaved `parsed/<path>.md` for images, video and audio from ASR, captions and frame OCR
+- [env-only-config](env-only-config.md) — one `CADMUS_*` env var set for the overlay CLI and runtime; sidecars derived from profiles, generated parser tables and tokens, `config.env.example` (breaking rename)
