@@ -78,14 +78,14 @@ class Upper:
   address, up to 8 levels) and builds the nested entries. No processor needs archive logic of its own. Respect your own bounds (bytes, members).
   `ctx.recurse` returns a `Member` (`.address`, `.claimed_by`, `.outputs`, `.dir(processor)`). `recurse(path, name, synthetic=True)` is for a chunk or window
   that is not a real archive member: it gets no `index.json` entry, its notes and outputs land on the nearest real ancestor's entry, and it counts against
-  `MAX_SYNTHETIC_MEMBERS` (default 10000) instead of `MAX_ARCHIVE_MEMBERS`. `ctx.recurse_many([(path, name), …], workers=4)` runs the members in a thread
-  pool, results in input order; `workers` is capped by `PARSE_MEMBER_WORKERS`, and a processor with `threadsafe = False` makes the pool serial.
+  `CADMUS_MAX_SYNTHETIC_MEMBERS` (default 10000) instead of `CADMUS_MAX_ARCHIVE_MEMBERS`. `ctx.recurse_many([(path, name), …], workers=4)` runs the members in a thread
+  pool, results in input order; `workers` is capped by `CADMUS_PARSE_MEMBER_WORKERS`, and a processor with `threadsafe = False` makes the pool serial.
   See also: [Plan: processor handoff](implemented-plans/01-processor-handoff.md)
 
 ## Testing
 
 Drive the worker's `Runner` with an in-memory sink (see `server/tests/conftest.py`: `MemSink`), or run a whole job against `file://` URLs with the wrapper
-(`server/tests/harness.py`). Settings the operator tunes reach the parser only through names listed in `PARSE_PASS_ENV`.
+(`server/tests/harness.py`). Settings the operator tunes reach the parser only through names listed in `CADMUS_PARSE_PASS_ENV`.
 
 ## media-decode
 
@@ -97,9 +97,9 @@ Decodes an image, video or audio file once (recognised by `filetype.detect`: lib
 
 Options (`options["media-decode"]`): `thumb_side` (320), `keyframe_scene_threshold` (0.3), `keyframe_min_gap_s` (2), `keyframe_max_gap_s` (30), `max_keyframes` (0 = no cap),
 `web_rendition` (`auto` | `off`), `web_max_height` (720), `frame_passes` (default `["540@10", "full@0.5"]`; `<height|full>@<fps|full>`; fps >= 2 is H.264, below that all-intra MJPEG; `[]` = none).
-The frame store is large (a 2 h video: about 100 MB for `540@10`, 1 GB for `full@0.5` at 1080p): raise `output_mib` and, for long videos, `deadline_s` of the `video` class in `PARSE_LIMITS`.
+The frame store is large (a 2 h video: about 100 MB for `540@10`, 1 GB for `full@0.5` at 1080p): raise `output_mib` and, for long videos, `deadline_s` of the `video` class in `CADMUS_PARSE_LIMITS`.
 Needs `ffmpeg` (with libx264 and libopus) and, for images, `Pillow` and `pillow-heif` (both in the `files` extra).
-Size caps (operator env, read at import): `MAX_PARSE_BYTES_IMAGE`, `MAX_PARSE_BYTES_VIDEO`, `MAX_PARSE_BYTES_SOUND` (default 2 GiB each; `0` = no cap; the type is sniffed from the magic bytes). Over its cap a file is not decoded: it is stored and gets metadata only, and `sizecap` notes `<rel> not decoded (N bytes > MAX_PARSE_BYTES_VIDEO)`. The `files` processors are capped by `MAX_PARSE_BYTES_FILES` (default 50 MiB). Each variable that is unset or empty falls back to `MAX_PARSE_BYTES`, then the default. `asr`, `caption` and `frame-ocr` have none: they only act on `media-decode` output.
+Size caps (operator env, read at import): `CADMUS_MAX_PARSE_BYTES_IMAGE`, `CADMUS_MAX_PARSE_BYTES_VIDEO`, `CADMUS_MAX_PARSE_BYTES_SOUND` (default 2 GiB each; `0` = no cap; the type is sniffed from the magic bytes). Over its cap a file is not decoded: it is stored and gets metadata only, and `sizecap` notes `<rel> not decoded (N bytes > CADMUS_MAX_PARSE_BYTES_VIDEO)`. The `files` processors are capped by `CADMUS_MAX_PARSE_BYTES_FILES` (default 50 MiB). Each variable that is unset or empty falls back to `CADMUS_MAX_PARSE_BYTES`, then the default. `asr`, `caption` and `frame-ocr` have none: they only act on `media-decode` output.
 See also: [Plan: per-processor size caps](implemented-plans/parse-bytes-per-processor.md)
 
 See also: [Plan: media decode](implemented-plans/02-media-decode.md)
@@ -145,7 +145,7 @@ See also: [Plan: media-markdown](implemented-plans/media-markdown.md)
 ## page-ocr
 
 Scanned PDF pages (and an image, as page 1) are **page units**, the idiom of `asr-split` and `caption-split`: the parent (`documents` for a PDF, `media-markdown` for an image) renders each scanned page
-(`OCR_DPI`; a page whose text layer has at least `OCR_MIN_CHARS` characters keeps its pdfium text) to a scratch PNG, writes a unit manifest `page-NNNN.json` and runs the chain on it as a synthetic member.
+(`CADMUS_OCR_DPI`; a page whose text layer has at least `CADMUS_OCR_MIN_CHARS` characters keeps its pdfium text) to a scratch PNG, writes a unit manifest `page-NNNN.json` and runs the chain on it as a synthetic member.
 `page-ocr` (before the content handlers) accepts only those, claims them and runs `ocr.ocr_page`: Tesseract (also the gate), the layout chain (`layout.py`: escalation), the text (a `full` profile's Markdown
 or Tesseract's / the remote OCR's) and the crops (`member-NNNN.png`, `member-tNNNN.md`), leaving `page.json` and the crops in its `ctx.dir()`; it creates no member and no output. The parent assembles
 `parsed/<rel>.md` in page order and then recurses each crop as `ctx.recurse(path, "page-0003/fig-1.png")` in page order (so the entries in `index.json` are in page order, no worker change, no page entry),

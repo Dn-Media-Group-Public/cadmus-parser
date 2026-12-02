@@ -2,7 +2,7 @@
 body (PNG/JPEG, already downscaled by the parser), `Content-Type` its type and `Authorization: Bearer <profile token>`; the image goes to that
 profile's OpenAI-compatible endpoint and the transcript comes back as the `text/plain` body. It forwards no request header, takes no URL and no
 path, has no blob access and never decodes an image. The token picks the profile, so a parser can only reach the profile its job was given.
-Errors are JSON `{"error": "..."}` with standard status codes (401, 413, 415, 502, 503). With OCR_ADMIN_TOKEN set it also reports per-job usage (common/usage.py). OCR_PROFILES: {name: {token, base_url, model,
+Errors are JSON `{"error": "..."}` with standard status codes (401, 413, 415, 502, 503). With CADMUS_OCR_ADMIN_TOKEN set it also reports per-job usage (common/usage.py). CADMUS_OCR_PROFILES: {name: {token, base_url, model,
 auth: none|bearer|google|oauth2, api_key?, audience?, token_url?, client_id?, client_secret?, client_secret_env?, scope?, token_auth?, prompt?}} (JSON)."""
 
 import asyncio
@@ -87,6 +87,6 @@ def make_app(profiles: dict, max_body: int = 10 << 20, max_concurrent: int = 4, 
 
 def app_from_env() -> Starlette:
     e = os.environ
-    return make_app(json.loads(e["OCR_PROFILES"]), int(e.get("OCR_MAX_BODY") or 10 << 20), int(e.get("OCR_MAX_CONCURRENT") or 4),
-                    float(e.get("OCR_TIMEOUT") or 120),
-                    admin_token=e.get("OCR_ADMIN_TOKEN") or None, max_calls=int(e.get("PARSE_USAGE_MAX_CALLS") or 20000))
+    return make_app(json.loads(e["CADMUS_OCR_PROFILES"]), int(e.get("CADMUS_OCR_MAX_BODY") or 10 << 20), int(e.get("CADMUS_OCR_MAX_CONCURRENT") or 4),
+                    float(e.get("CADMUS_OCR_TIMEOUT") or 120),
+                    admin_token=e.get("CADMUS_OCR_ADMIN_TOKEN") or None, max_calls=int(e.get("CADMUS_PARSE_USAGE_MAX_CALLS") or 20000))

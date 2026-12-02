@@ -105,11 +105,11 @@ def run_job(monkeypatch, fake, features, options=None, duration=700):
     json.dump({"duration": duration}, open(f"{dec}/decode.json", "w"))
     monkeypatch.setattr(asr.subprocess, "run", lambda cmd, **k: shutil.copyfile(cmd[cmd.index("-i") + 1], cmd[-1]))  # the cut: a copy (no ffmpeg needed)
     monkeypatch.setattr(asr, "BUSY_WAIT", 0)
-    for prefix, tok in (("ASR", "t1"), ("ASR_FALLBACK", "t2")):
+    for prefix, tok in (("CADMUS_ASR", "t1"), ("CADMUS_ASR_FALLBACK", "t2")):
         monkeypatch.setenv(f"{prefix}_URL", fake.url)
         monkeypatch.setenv(f"{prefix}_TOKEN", tok)
     if "asr-fallback" not in features:
-        monkeypatch.delenv("ASR_FALLBACK_URL")
+        monkeypatch.delenv("CADMUS_ASR_FALLBACK_URL")
     s = MemSink()
     procs = processors.order([asr.AsrSplit(), asr.AsrPrimary(), asr.AsrFallback(), asr.AsrDegrade()])
     worker.Runner(s, procs, {"asr": options or {}}, features, work).run_tree(tree)

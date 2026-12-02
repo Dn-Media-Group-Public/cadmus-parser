@@ -1,5 +1,5 @@
 """The wrapper over `file://` stores (tests/harness.py), with stand-in scripts for the parser in the hostile-parser cases and the real worker for
-the end-to-end ones. Not root here: slots run as the test's own uid (the root-only cases are skipped unless PARSE_CAPS_TEST is set)."""
+the end-to-end ones. Not root here: slots run as the test's own uid (the root-only cases are skipped unless CADMUS_PARSE_CAPS_TEST is set)."""
 
 import json
 import os
@@ -235,30 +235,30 @@ def test_caps_and_deadline(service):
 
 
 def test_parser_environment_has_no_secrets_and_only_the_requested_profile(service, monkeypatch):
-    monkeypatch.setenv("WRAPPER_TOKEN", "leak-me")
+    monkeypatch.setenv("CADMUS_WRAPPER_TOKEN", "leak-me")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "leak-me")
     s = service(parser_cmd=hostile("os.write(1, json.dumps({'note': json.dumps(dict(os.environ))}).encode() + b'\\n')"))
     j = s.job({"a.md": b"# a"})
     j.post(features={"ocr": "lan"})
     assert j.wait()["status"] == "done"
     env = json.loads(j.index()["notes"])
-    assert env["OCR_URL"] == "http://ocr-lan" and env["OCR_TOKEN"] == "tok-lan" and "tok-remote" not in json.dumps(env)
+    assert env["CADMUS_OCR_URL"] == "http://ocr-lan" and env["CADMUS_OCR_TOKEN"] == "tok-lan" and "tok-remote" not in json.dumps(env)
     assert "leak-me" not in json.dumps(env) and "KEY" not in "".join(env) and env["PYTHONUNBUFFERED"] == "1"
     j = s.job({"a.md": b"# a"})
     assert j.post().status_code == 202  # no feature: no OCR variables at all
     j.wait()
     assert not [k for k in json.loads(j.index()["notes"]) if k.startswith("OCR")]
     # the operator's limits reach the parser (the only part of the wrapper's own environment that does), a lookalike secret does not
-    monkeypatch.setenv("MAX_PARSE_BYTES", "12345")
-    monkeypatch.setenv("METADATA_TIMEOUT", "7")
+    monkeypatch.setenv("CADMUS_MAX_PARSE_BYTES", "12345")
+    monkeypatch.setenv("CADMUS_METADATA_TIMEOUT", "7")
     for n in ("FILES", "IMAGE", "VIDEO", "SOUND"):
-        monkeypatch.setenv(f"MAX_PARSE_BYTES_{n}", n)
+        monkeypatch.setenv(f"CADMUS_MAX_PARSE_BYTES_{n}", n)
     monkeypatch.setenv("MAX_ARCHIVE_BYTESX", "leak-me")
     j = s.job({"a.md": b"# a"})
     assert j.post().status_code == 202  # the slot of the job just seen done is already free
     j.wait()
     env = json.loads(j.index()["notes"])
-    assert env["MAX_PARSE_BYTES"] == "12345" and env["METADATA_TIMEOUT"] == "7" and all(env[f"MAX_PARSE_BYTES_{n}"] == n for n in ("FILES", "IMAGE", "VIDEO", "SOUND")) and "MAX_ARCHIVE_BYTESX" not in env
+    assert env["CADMUS_MAX_PARSE_BYTES"] == "12345" and env["CADMUS_METADATA_TIMEOUT"] == "7" and all(env[f"CADMUS_MAX_PARSE_BYTES_{n}"] == n for n in ("FILES", "IMAGE", "VIDEO", "SOUND")) and "MAX_ARCHIVE_BYTESX" not in env
 
 
 def test_duplicate_post_busy_pool_and_stale_heartbeat(service):
@@ -418,7 +418,7 @@ def test_discovery_reports_what_the_installed_processors_declare():
 
 # ---- as the container runs it -------------------------------------------------------------------------------------------
 
-root_only = pytest.mark.skipif(not os.environ.get("PARSE_CAPS_TEST"), reason="run in the parser container as the wrapper uid with its capabilities")
+root_only = pytest.mark.skipif(not os.environ.get("CADMUS_PARSE_CAPS_TEST"), reason="run in the parser container as the wrapper uid with its capabilities")
 
 
 @root_only
@@ -506,7 +506,7 @@ def test_usage_is_registered_collected_and_written_to_status(service, monkeypatc
     monkeypatch.setattr(wrapper, "sidecar_call", fake)
     profiles = {"ocr": {"lan": {"url": "http://ocr-lan", "token": "tok-lan", "admin_token": "adm"}, "remote": {"url": "http://ocr-remote", "token": "tok-remote"}}}
     s = service(profiles=profiles, max_usage_calls=2,
-                parser_cmd=hostile("os.write(1, json.dumps({'note': os.environ['OCR_TOKEN']}).encode() + b'\\n')"))
+                parser_cmd=hostile("os.write(1, json.dumps({'note': os.environ['CADMUS_OCR_TOKEN']}).encode() + b'\\n')"))
     j = s.job({"a.md": b"# a"})
     j.post(features={"ocr": "lan"})
     st = j.wait()
@@ -552,7 +552,7 @@ def test_layout_chain_default_allowed_and_one_usage_record_per_profile(service, 
     side = {"url": "http://layout", "token": "t", "admin_token": "adm"}
     prof = {"layout": {"cheap": side, "docling": {**side, "token": "t2"}, "gemini": {**side, "token": "t3"}}}
     s = service(profiles=prof, layout_default=["cheap", "docling"], layout_allowed=["cheap", "docling"],
-                parser_cmd=hostile("os.write(1, json.dumps({'note': os.environ['LAYOUT_CHAIN']}).encode() + b'\\n')"))
+                parser_cmd=hostile("os.write(1, json.dumps({'note': os.environ['CADMUS_LAYOUT_CHAIN']}).encode() + b'\\n')"))
     j = s.job({"a.md": b"# a"})
     assert j.post(features={"layout": ["cheap", "gemini"]}).status_code == 400  # not allowed
     assert j.post(features={"layout": ["nope"]}).status_code == 400

@@ -2,7 +2,7 @@
 member; `asr-primary`, `asr-fallback` and `asr-degrade` (cadmus's own priority order) transcribe one chunk each through the ASR sidecar; `asr-split` then merges
 the chunks into `asr/<file.rel>/transcript.json`. Chunk processors write no outputs: a chunk's result is a scratch file (`segments.json`, or `attempt.json` for a
 failed attempt) in the claiming processor's `ctx.dir()`. Options: `options["asr"]` (shared by the four): chunk_seconds (300, 0 = whole file),
-chunk_overlap_seconds (30), language, context, workers (4). Env: ASR_URL/ASR_TOKEN (job asked for `asr`), ASR_FALLBACK_URL/ASR_FALLBACK_TOKEN (`asr-fallback`)."""
+chunk_overlap_seconds (30), language, context, workers (4). Env: CADMUS_ASR_URL/CADMUS_ASR_TOKEN (job asked for `asr`), CADMUS_ASR_FALLBACK_URL/CADMUS_ASR_FALLBACK_TOKEN (`asr-fallback`)."""
 
 import json
 import os
@@ -19,8 +19,8 @@ from cadmus_parser_server import modelcheck
 
 DEFAULTS = {"chunk_seconds": 300, "chunk_overlap_seconds": 30, "language": "", "context": "", "workers": 4}
 MIN_TAIL_S = 60
-TIMEOUT = int(os.environ.get("ASR_TIMEOUT") or 600)
-BUSY_RETRIES, BUSY_WAIT = 5, float(os.environ.get("ASR_BUSY_WAIT") or 3)  # 503 = the sidecar is full: wait, not an attempt
+TIMEOUT = int(os.environ.get("CADMUS_ASR_TIMEOUT") or 600)
+BUSY_RETRIES, BUSY_WAIT = 5, float(os.environ.get("CADMUS_ASR_BUSY_WAIT") or 3)  # 503 = the sidecar is full: wait, not an attempt
 MATCH_RATIO, MATCH_MIN_CHARS = 0.6, 12
 CHUNK_NAME = re.compile(r"^chunk-\d{4,}\.opus$")
 HANDLERS = ("sizecap", "archives", "markdown", "binary", "html", "apk", "documents")  # asr must see a file before these (the last one would try markitdown on audio)
@@ -169,7 +169,7 @@ def _write(ctx, name: str, rec: dict) -> None:
 class _Chunk:
     """Shared by the three chunk processors: accept only chunk files made by asr-split."""
     top_dirs, before = ("asr",), HANDLERS
-    env = "ASR"
+    env = "CADMUS_ASR"
     max_attempts = 2
 
     def accepts(self, file) -> bool:
@@ -188,11 +188,11 @@ class _Chunk:
 
 
 class AsrPrimary(_Chunk):
-    name, role, env = "asr-primary", "primary", "ASR"
+    name, role, env = "asr-primary", "primary", "CADMUS_ASR"
 
 
 class AsrFallback(_Chunk):
-    name, role, env, after = "asr-fallback", "fallback", "ASR_FALLBACK", ("asr-primary",)
+    name, role, env, after = "asr-fallback", "fallback", "CADMUS_ASR_FALLBACK", ("asr-primary",)
 
 
 class AsrDegrade:
@@ -226,7 +226,7 @@ class AsrSplit:
     name, top_dirs, after, before = "asr-split", ("asr",), ("media-decode",), HANDLERS
 
     def accepts(self, file) -> bool:
-        return bool(os.environ.get("ASR_URL") and os.environ.get("ASR_TOKEN")) and file.index_address is None
+        return bool(os.environ.get("CADMUS_ASR_URL") and os.environ.get("CADMUS_ASR_TOKEN")) and file.index_address is None
 
     def process(self, sink, file, ctx) -> None:
         if "asr" not in ctx.features:

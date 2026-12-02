@@ -116,7 +116,7 @@ def test_per_type_caps(monkeypatch, tmp_path):
     from types import SimpleNamespace
     from cadmus_parser_server import parse
     heads = {"image": b"\x89PNG\r\n\x1a\n" + b"\0" * 8, "video": b"\x1aE\xdf\xa3" + b"\0" * 12, "audio": b"ID3\x04" + b"\0" * 12}
-    names = {"image": "MAX_PARSE_BYTES_IMAGE", "video": "MAX_PARSE_BYTES_VIDEO", "audio": "MAX_PARSE_BYTES_SOUND"}
+    names = {"image": "CADMUS_MAX_PARSE_BYTES_IMAGE", "video": "CADMUS_MAX_PARSE_BYTES_VIDEO", "audio": "CADMUS_MAX_PARSE_BYTES_SOUND"}
     ext = {"image": "png", "video": "mkv", "audio": "mp3"}
     for kind, head in heads.items():
         p = tmp_path / kind

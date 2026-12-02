@@ -27,12 +27,12 @@ def png_bytes(w=400, h=300, colour="white") -> bytes:
 @pytest.fixture(autouse=True)
 def fake_tesseract(monkeypatch):
     monkeypatch.setattr(ocr, "_tesseract", lambda img, lang=None: (TEXT, 95.0))
-    monkeypatch.delenv("OCR_URL", raising=False)
-    monkeypatch.delenv("LAYOUT_CHAIN", raising=False)
+    monkeypatch.delenv("CADMUS_OCR_URL", raising=False)
+    monkeypatch.delenv("CADMUS_LAYOUT_CHAIN", raising=False)
 
 
 def chain(monkeypatch, *names):
-    monkeypatch.setenv("LAYOUT_CHAIN", json.dumps([{"name": n, "url": "http://x", "token": "t"} for n in names]))
+    monkeypatch.setenv("CADMUS_LAYOUT_CHAIN", json.dumps([{"name": n, "url": "http://x", "token": "t"} for n in names]))
 
 
 def answer(boxes, below=0.5, **kw):
@@ -117,8 +117,8 @@ def test_gate_text_needed_and_layout_must_be_asked(monkeypatch, tmp_path):
 
 
 def test_full_profile_replaces_ocr_text_and_makes_a_table_member(monkeypatch, tmp_path):
-    monkeypatch.setenv("OCR_URL", "http://ocr")
-    monkeypatch.setenv("OCR_TOKEN", "t")
+    monkeypatch.setenv("CADMUS_OCR_URL", "http://ocr")
+    monkeypatch.setenv("CADMUS_OCR_TOKEN", "t")
     monkeypatch.setattr(ocr, "_tesseract", lambda img, lang=None: (TEXT, 10.0))  # poor: the remote OCR would run
     monkeypatch.setattr(ocr, "remote_ocr", lambda *a, **k: pytest.fail("a full profile did the OCR"))
     boxes = [{**pic(0, 0, 400, 30, 1.0, "title"), "markdown": "# Heading"}, pic(40, 40, 240, 200), {**pic(0, 210, 400, 290, 1.0, "table"), "markdown": "| a |\n|---|\n| 1 |"},

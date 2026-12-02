@@ -1,5 +1,5 @@
 """Container start of the blob-sidecar (as root, under tini): the egress rules (NET_ADMIN), the proxy credentials, then squid as the
-`proxy` user with no capabilities. Needs PROXY_TOKEN; PARSE_PROXY_ALLOW = space-separated host:port exceptions (dev blob store)."""
+`proxy` user with no capabilities. Needs CADMUS_PROXY_TOKEN; CADMUS_PROXY_ALLOW = space-separated host:port exceptions (dev blob store)."""
 
 import os
 import pwd
@@ -45,9 +45,9 @@ def passwd_line(token: str) -> str:
 
 
 def main() -> None:
-    token = os.environ["PROXY_TOKEN"]
+    token = os.environ["CADMUS_PROXY_TOKEN"]
     proxy = pwd.getpwnam("proxy")
-    allow = [(resolve(h), int(p)) for h, p in (a.rsplit(":", 1) for a in os.environ.get("PARSE_PROXY_ALLOW", "").split())]
+    allow = [(resolve(h), int(p)) for h, p in (a.rsplit(":", 1) for a in os.environ.get("CADMUS_PROXY_ALLOW", "").split())]
     for cmd in egress_rules.public_rules(proxy.pw_uid, resolvers(), allow):
         subprocess.run(cmd, check=True)
     os.makedirs("/etc/squid", exist_ok=True)

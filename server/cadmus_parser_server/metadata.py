@@ -13,9 +13,9 @@ import signal
 import subprocess
 import sys
 
-TIMEOUT = int(os.environ.get("METADATA_TIMEOUT") or 30)
-MAX_MEM = int(os.environ.get("METADATA_MAX_MEM") or 1 << 30)
-MAX_BYTES = int(os.environ.get("METADATA_MAX_BYTES") or 1 << 20)  # size of the written YAML
+TIMEOUT = int(os.environ.get("CADMUS_METADATA_TIMEOUT") or 30)
+MAX_MEM = int(os.environ.get("CADMUS_METADATA_MAX_MEM") or 1 << 30)
+MAX_BYTES = int(os.environ.get("CADMUS_METADATA_MAX_BYTES") or 1 << 20)  # size of the written YAML
 MAX_RAW = 16 << 20  # size of one extractor's JSON output (RLIMIT_FSIZE)
 MAX_ITEMS = 5000  # per list inside an extractor (revisions, comments, history)
 MAX_PART = 64 << 20  # per OOXML part, uncompressed

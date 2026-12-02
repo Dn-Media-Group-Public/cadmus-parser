@@ -59,8 +59,8 @@ def test_end_to_end_text_appears_and_disappears(monkeypatch):
     subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", *seg("white", 3), *seg("black", 2), *seg("white", 2), "-filter_complex", "concat=n=3:v=1:a=0",
                     "-c:v", "mjpeg", "-q:v", "3", f"{dec}/frames/full-1.mkv"], check=True)
     json.dump({"kind": "video", "frame_passes": [{"file": "frames/full-1.mkv", "codec": "mjpeg"}]}, open(f"{dec}/decode.json", "w"))
-    monkeypatch.setenv("OCR_URL", "http://x")
-    monkeypatch.setenv("OCR_TOKEN", "t")
+    monkeypatch.setenv("CADMUS_OCR_URL", "http://x")
+    monkeypatch.setenv("CADMUS_OCR_TOKEN", "t")
     monkeypatch.setattr(fo, "_engine", lambda img, langs=None: (("SIGN", 80.0, "tesseract") if sum(img.tobytes()) / (64 * 48) > 128 else ("", 0.0, "tesseract")))
     s = MemSink()
     worker.Runner(s, processors.order([fo.FrameOcr()]), {}, ["ocr"], work).run_tree(tree)

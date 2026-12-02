@@ -94,7 +94,8 @@ The adversary is **the file, and so the parser** that reads it. The client (your
 ## Documentation
 
 - [Quickstart](docs/quickstart.md): a minimal client stack and a toy processor, end to end
-- [Reference](docs/reference.md): wrapper HTTP API, `index.json`, processor entry point, stack file, environment variables, `PARSE_LIMITS`
+- [Reference](docs/reference.md): wrapper HTTP API, `index.json`, processor entry point, stack file, environment variables, `CADMUS_PARSE_LIMITS`
+- [config.env.example](config.env.example): every `CADMUS_*` variable, documented · [Changes and migration](docs/CHANGES.md)
 - [Example output trees](docs/output-examples.md)
 - [How to write a processor](docs/processors.md) · [How to build a client image](docs/client-image.md) · [the parser image](docs/parser-image.md) · [How to write a sidecar](docs/sidecar-protocol.md)
 - [Client and credential minting](docs/client.md)

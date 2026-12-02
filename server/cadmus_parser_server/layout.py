@@ -1,5 +1,5 @@
 """Layout chain client (docs/implemented-plans/figure-extraction.md): the regions on a page image from the profiles the job named, in order, through the layout sidecar's protocol.
-The wrapper puts LAYOUT_CHAIN = JSON [{name, url, token}, ...] in the environment, exactly the profiles the job asked for; without it there is no layout code path.
+The wrapper puts CADMUS_LAYOUT_CHAIN = JSON [{name, url, token}, ...] in the environment, exactly the profiles the job asked for; without it there is no layout code path.
 A page goes to the next profile when a profile's answer is unreliable (no box of any label, or a confidence below the profile's own `escalate_below`, which the sidecar reports
 with the answer) and on any error; 503 (the sidecar is full) is waited out, not counted. The last profile's answer stands."""
 
@@ -9,12 +9,12 @@ import time
 import urllib.error
 import urllib.request
 
-TIMEOUT = int(os.environ.get("LAYOUT_TIMEOUT") or 120)
-BUSY_RETRIES, BUSY_WAIT = 5, float(os.environ.get("LAYOUT_BUSY_WAIT") or 3)
+TIMEOUT = int(os.environ.get("CADMUS_LAYOUT_TIMEOUT") or 120)
+BUSY_RETRIES, BUSY_WAIT = 5, float(os.environ.get("CADMUS_LAYOUT_BUSY_WAIT") or 3)
 
 
 def chain() -> list:
-    return json.loads(os.environ.get("LAYOUT_CHAIN") or "[]")
+    return json.loads(os.environ.get("CADMUS_LAYOUT_CHAIN") or "[]")
 
 
 def enabled() -> bool:

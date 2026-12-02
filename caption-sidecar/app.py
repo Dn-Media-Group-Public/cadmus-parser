@@ -3,8 +3,8 @@ fallback: those are processors (server/cadmus_parser_server/caption.py). POST /p
 - an image: the body is the image (`Content-Type: image/*`);
 - a video window: `Content-Type: multipart/mixed`, one `image/*` part per keyframe in order, and `X-Frame-Times: 0.0,3.4,...` (seconds, one per part).
 Answer: JSON `{"text", "finish_reason", "block_reason", "model"}`. Errors are JSON `{"error": ...}` (400, 401, 413, 415, 502, 503).
-CAPTION_PROFILES: {name: {token, base_url, model, auth: none|bearer|google|oauth2, api_key?, audience?, token_url?, client_id?, client_secret?, client_secret_env?, scope?, token_auth?, prompt?, max_output_tokens?}} (JSON; chat completions with
-`image_url` data URIs). CAPTION_ADMIN_TOKEN enables usage reporting."""
+CADMUS_CAPTION_PROFILES: {name: {token, base_url, model, auth: none|bearer|google|oauth2, api_key?, audience?, token_url?, client_id?, client_secret?, client_secret_env?, scope?, token_auth?, prompt?, max_output_tokens?}} (JSON; chat completions with
+`image_url` data URIs). CADMUS_CAPTION_ADMIN_TOKEN enables usage reporting."""
 
 import asyncio
 import base64
@@ -125,5 +125,5 @@ def make_app(profiles: dict, max_body: int = 32 << 20, max_concurrent: int = 4, 
 
 def app_from_env() -> Starlette:
     e = os.environ
-    return make_app(json.loads(e["CAPTION_PROFILES"]), int(e.get("CAPTION_MAX_BODY") or 32 << 20), int(e.get("CAPTION_MAX_CONCURRENT") or 4), float(e.get("CAPTION_TIMEOUT") or 120),
-                    admin_token=e.get("CAPTION_ADMIN_TOKEN") or None, max_calls=int(e.get("PARSE_USAGE_MAX_CALLS") or 20000))
+    return make_app(json.loads(e["CADMUS_CAPTION_PROFILES"]), int(e.get("CADMUS_CAPTION_MAX_BODY") or 32 << 20), int(e.get("CADMUS_CAPTION_MAX_CONCURRENT") or 4), float(e.get("CADMUS_CAPTION_TIMEOUT") or 120),
+                    admin_token=e.get("CADMUS_CAPTION_ADMIN_TOKEN") or None, max_calls=int(e.get("CADMUS_PARSE_USAGE_MAX_CALLS") or 20000))

@@ -2,8 +2,8 @@
 processors (server/cadmus_parser_server/asr.py). POST /process with the audio as the body (`Content-Type: audio/*`), `Authorization: Bearer <token>`, options
 as `X-Chunk-Seconds`, `X-Language`, `X-Context` (percent-encoded UTF-8). Answer: JSON `{"segments": [...] | null, "raw": "..." | null, "finish_reason", "block_reason",
 "model", "language"}`: `segments` from the `transcriptions` backend, `raw` (the model's text, a JSON `{"segments": [...]}`) from `chat`.
-ASR_PROFILES: {name: {token, base_url, model, backend: transcriptions|chat, auth: none|bearer|google|oauth2, api_key?, audience?, token_url?, client_id?, client_secret?, client_secret_env?, scope?, token_auth?, prompt?, max_output_tokens?,
-audio_format?, response_format?, form?}} (JSON). Errors are JSON `{"error": ...}` (401, 413, 415, 502, 503). ASR_ADMIN_TOKEN enables usage reporting."""
+CADMUS_ASR_PROFILES: {name: {token, base_url, model, backend: transcriptions|chat, auth: none|bearer|google|oauth2, api_key?, audience?, token_url?, client_id?, client_secret?, client_secret_env?, scope?, token_auth?, prompt?, max_output_tokens?,
+audio_format?, response_format?, form?}} (JSON). Errors are JSON `{"error": ...}` (401, 413, 415, 502, 503). CADMUS_ASR_ADMIN_TOKEN enables usage reporting."""
 
 import asyncio
 import base64
@@ -139,5 +139,5 @@ def make_app(profiles: dict, max_body: int = 25 << 20, max_concurrent: int = 4, 
 
 def app_from_env() -> Starlette:
     e = os.environ
-    return make_app(json.loads(e["ASR_PROFILES"]), int(e.get("ASR_MAX_BODY") or 25 << 20), int(e.get("ASR_MAX_CONCURRENT") or 4), float(e.get("ASR_TIMEOUT") or 600),
-                    admin_token=e.get("ASR_ADMIN_TOKEN") or None, max_calls=int(e.get("PARSE_USAGE_MAX_CALLS") or 20000))
+    return make_app(json.loads(e["CADMUS_ASR_PROFILES"]), int(e.get("CADMUS_ASR_MAX_BODY") or 25 << 20), int(e.get("CADMUS_ASR_MAX_CONCURRENT") or 4), float(e.get("CADMUS_ASR_TIMEOUT") or 600),
+                    admin_token=e.get("CADMUS_ASR_ADMIN_TOKEN") or None, max_calls=int(e.get("CADMUS_PARSE_USAGE_MAX_CALLS") or 20000))

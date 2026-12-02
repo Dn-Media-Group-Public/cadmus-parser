@@ -41,22 +41,22 @@ def run(notes):
 
 def test_confident_tesseract_wins(monkeypatch):
     fake_tess(monkeypatch, ["Hello", "wonderful", "world", "again"], 91)
-    monkeypatch.delenv("OCR_URL", raising=False)
+    monkeypatch.delenv("CADMUS_OCR_URL", raising=False)
     n = []
     assert run(n) == "Hello wonderful world again" and n == ["a.png: ocr tesseract (conf 91)"]
 
 
 def test_weak_result_kept_without_sidecar(monkeypatch):
     fake_tess(monkeypatch, ["x"], 38)
-    monkeypatch.delenv("OCR_URL", raising=False)
+    monkeypatch.delenv("CADMUS_OCR_URL", raising=False)
     n = []
     assert run(n) == "x" and n == ["a.png: ocr tesseract (conf 38)"]
 
 
 def test_weak_result_goes_remote_and_wins(monkeypatch):
     fake_tess(monkeypatch, ["x"], 38)
-    monkeypatch.setenv("OCR_URL", "http://s")
-    monkeypatch.setenv("OCR_TOKEN", "t")
+    monkeypatch.setenv("CADMUS_OCR_URL", "http://s")
+    monkeypatch.setenv("CADMUS_OCR_TOKEN", "t")
     monkeypatch.setattr(ocr, "remote_ocr", lambda img, ct="image/png", tags=None: "remote text")
     n = []
     assert run(n) == "remote text" and n == ["a.png: ocr remote"]
@@ -64,8 +64,8 @@ def test_weak_result_goes_remote_and_wins(monkeypatch):
 
 def test_remote_failure_keeps_tesseract(monkeypatch):
     fake_tess(monkeypatch, ["x"], 38)
-    monkeypatch.setenv("OCR_URL", "http://s")
-    monkeypatch.setenv("OCR_TOKEN", "t")
+    monkeypatch.setenv("CADMUS_OCR_URL", "http://s")
+    monkeypatch.setenv("CADMUS_OCR_TOKEN", "t")
 
     def boom(*a, **k):
         raise TimeoutError
@@ -106,12 +106,12 @@ def test_ocr_client_talks_to_the_sidecar(monkeypatch):
     while not srv.started:
         time.sleep(0.05)
     try:
-        monkeypatch.delenv("OCR_URL", raising=False)
+        monkeypatch.delenv("CADMUS_OCR_URL", raising=False)
         assert not ocr.enabled()
-        monkeypatch.setenv("OCR_URL", f"http://127.0.0.1:{port}")
-        monkeypatch.setenv("OCR_TOKEN", "tk")
+        monkeypatch.setenv("CADMUS_OCR_URL", f"http://127.0.0.1:{port}")
+        monkeypatch.setenv("CADMUS_OCR_TOKEN", "tk")
         assert ocr.enabled() and ocr.remote_ocr(b"\x89PNG") == "OCR text"
-        monkeypatch.setenv("OCR_TOKEN", "other")
+        monkeypatch.setenv("CADMUS_OCR_TOKEN", "other")
         with pytest.raises(Exception):
             ocr.remote_ocr(b"\x89PNG")
     finally:

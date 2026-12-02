@@ -29,8 +29,9 @@ CMD ["python", "/app/app.py"]
 
 ## docker-compose.yml
 
-Your stack file adds your service and joins it to the parser (`parser` is defined by the library's stack file, which is deployed together with this one and merged by service name).
-The network is private to your app and the parser, so that several clients in one swarm cannot reach each other's parser.
+Your stack file adds your service and attaches it to a network it shares with the parser (`parser` is defined by the library's stack file, which is deployed together with this one).
+The network is private to your app and the parser, so that several clients in one swarm cannot reach each other's parser. Your file only *names* it, without a definition: the overlay
+(below) defines it (`internal`) and puts the parser on it, from `CADMUS_NETWORKS=app-parse`, which must match the name here exactly.
 
 ```yaml
 version: "3.8"
@@ -42,13 +43,11 @@ services:
       STORE_ENDPOINT: ${STORE_ENDPOINT:-}      # empty = AWS S3
       STORE_KEY: ${STORE_KEY}
       STORE_SECRET: ${STORE_SECRET}
-      PARSE_URL: http://parser:8080
-      PARSE_TOKEN: ${WRAPPER_TOKEN}
-    networks: [app-parse]
-  parser:
+      CADMUS_URL: http://parser:8080
+      CADMUS_TOKEN: ${CADMUS_WRAPPER_TOKEN}
     networks: [app-parse]
 networks:
-  app-parse: { driver: overlay, internal: true }
+  app-parse:      # no body: defined by the overlay
 ```
 
 ## app.py
@@ -70,7 +69,7 @@ fs = fsspec.filesystem("s3", **store)
 fs.pipe_file(f"{inp[5:]}/hello.txt", b"hello, cadmus")
 
 # 2. one call: credentials limited to exactly these two prefixes, the job, renewal while it runs, wait, the index, revoke
-client = Client(os.environ["PARSE_URL"], os.environ["PARSE_TOKEN"], store_options={k: v for k, v in store.items() if k == "endpoint_url"})
+client = Client(os.environ["CADMUS_URL"], os.environ["CADMUS_TOKEN"], store_options={k: v for k, v in store.items() if k == "endpoint_url"})
 status, index = client.run(inp, out, mint_options=store)
 
 print(status)                                                       # {'status': 'done', ...}
@@ -88,23 +87,25 @@ docker build -t myapp:local .
 docker build -f lib/cadmus-parser/server/Dockerfile -t cadmus-parser:local lib/cadmus-parser
 docker build -f lib/cadmus-parser/blob-sidecar/Dockerfile -t cadmus-parser-blob-sidecar:local lib/cadmus-parser
 
-export WRAPPER_TOKEN=$(openssl rand -hex 32) PROXY_TOKEN=$(openssl rand -hex 32)   # two different secrets
+export CADMUS_WRAPPER_TOKEN=$(openssl rand -hex 32) CADMUS_PROXY_TOKEN=$(openssl rand -hex 32)   # two different secrets
+export CADMUS_NETWORKS=app-parse
+(umask 077; python -m cadmus_parser_server.overlay > overlay.yml)                 # reads the CADMUS_* environment; contains secrets: never commit it
 export STORE_BUCKET=my-bucket STORE_KEY=... STORE_SECRET=...                      # and STORE_ENDPOINT for a non-AWS store
-docker stack deploy -c docker-compose.yml -c lib/cadmus-parser/docker-compose.parse.yml mystack
+docker stack deploy -c lib/cadmus-parser/docker-compose.parse.yml -c docker-compose.yml -c overlay.yml mystack   # the overlay last
 docker service logs -f mystack_app
 ```
 
-Optional model features need their sidecar and a profile table: `--layout` in the overlay and `PARSE_LAYOUT_TABLE` for [figure extraction](reference.md#figure-extraction); OCR languages are selected per job and defaulted per deployment: [OCR languages](parser-image.md#ocr-languages).
+Optional model features need their sidecar: set its `CADMUS_<F>_PROFILES` (`config.env.example`) and the overlay adds the sidecar, its tokens and the parser's table; for [figure extraction](reference.md#figure-extraction); OCR languages are selected per job and defaulted per deployment: [OCR languages](parser-image.md#ocr-languages).
 
-`PARSE_BLOB_OPTIONS` (JSON fsspec options such as `{"endpoint_url": "..."}`, never secrets) is only needed for a non-AWS store.
+`CADMUS_PARSE_BLOB_OPTIONS` (JSON fsspec options such as `{"endpoint_url": "..."}`, never secrets) is only needed for a non-AWS store.
 
 **A store inside your own stack** (SeaweedFS with IAM enabled, say): the egress proxy blocks private addresses, so name the one exception in your stack file, next to a network the proxy shares with the store:
 
 ```yaml
   blob-sidecar:
     environment:
-      PARSE_PROXY_ALLOW: seaweedfs:8333
+      CADMUS_PROXY_ALLOW: seaweedfs:8333
     networks: [store]
 ```
 
-With many clients, `python -m cadmus_parser_server.overlay --client app1 --client app2` prints the per-client networks and wiring above for all of them ([reference](reference.md#stack-file)).
+With many clients, give each its own network in your stack file and list them all: `CADMUS_NETWORKS=app1-parse,app2-parse` ([reference](reference.md#stack-file)). Every variable is documented in `config.env.example`. See also: [Plan: Env-only configuration](../implemented-plans/env-only-config.md)

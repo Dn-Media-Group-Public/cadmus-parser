@@ -87,7 +87,7 @@ class _Counted:
         data = self.f.read(n)
         self.left[0] -= len(data)
         if self.left[0] < 0:
-            raise ArchiveLimit(f"archive not unpacked: more than {self.max} uncompressed bytes > MAX_ARCHIVE_BYTES")
+            raise ArchiveLimit(f"archive not unpacked: more than {self.max} uncompressed bytes > CADMUS_MAX_ARCHIVE_BYTES")
         return data
 
 
@@ -124,13 +124,13 @@ def _unpack(f, name, kind, max_members, max_bytes, notes):
             return False
         count[0] += 1
         if count[0] > max_members:
-            raise ArchiveLimit(f"archive not unpacked: {count[0]} members > MAX_ARCHIVE_MEMBERS")
+            raise ArchiveLimit(f"archive not unpacked: {count[0]} members > CADMUS_MAX_ARCHIVE_MEMBERS")
         return True
 
     if kind == "zip":
         with zipfile.ZipFile(f) as zf:
             if len(zf.namelist()) > max_members:
-                raise ArchiveLimit(f"archive not unpacked: {len(zf.namelist())} members > MAX_ARCHIVE_MEMBERS")
+                raise ArchiveLimit(f"archive not unpacked: {len(zf.namelist())} members > CADMUS_MAX_ARCHIVE_MEMBERS")
             for n in safe_zip_members(zf):
                 member(n)
                 with zf.open(n) as m:

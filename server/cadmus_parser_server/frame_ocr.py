@@ -85,7 +85,7 @@ class FrameOcr:
     name, top_dirs, after, before = "frame-ocr", ("frame-ocr",), ("media-decode",), HANDLERS
 
     def accepts(self, file) -> bool:
-        return bool(os.environ.get("OCR_URL") and os.environ.get("OCR_TOKEN")) and file.index_address is None
+        return bool(os.environ.get("CADMUS_OCR_URL") and os.environ.get("CADMUS_OCR_TOKEN")) and file.index_address is None
 
     def process(self, sink, file, ctx) -> None:
         if "ocr" not in ctx.features:

@@ -14,7 +14,7 @@ from cadmus_parser_server.parse import _max_bytes
 DEFAULTS = {"thumb_side": 320, "keyframe_scene_threshold": 0.3, "keyframe_min_gap_s": 2.0, "keyframe_max_gap_s": 30.0, "max_keyframes": 0,
             "web_rendition": "auto", "web_max_height": 720, "frame_passes": ["540@10", "full@0.5"]}
 MAX_BYTES = {"image": _max_bytes("IMAGE", 2 * 1024**3), "video": _max_bytes("VIDEO", 2 * 1024**3), "audio": _max_bytes("SOUND", 2 * 1024**3)}  # by sniffed kind; 0 = no cap
-CAP_VAR = {"image": "MAX_PARSE_BYTES_IMAGE", "video": "MAX_PARSE_BYTES_VIDEO", "audio": "MAX_PARSE_BYTES_SOUND"}
+CAP_VAR = {"image": "CADMUS_MAX_PARSE_BYTES_IMAGE", "video": "CADMUS_MAX_PARSE_BYTES_VIDEO", "audio": "CADMUS_MAX_PARSE_BYTES_SOUND"}
 INTRA_BELOW_FPS = 2  # frame passes below this many fps are all-intra MJPEG (exact seeking), at or above H.264
 WEB_IMAGE = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp", "GIF": "image/gif"}
 WEB_AUDIO = {"mp3", "flac", "wav", "pcm_s16le", "pcm_s24le", "pcm_u8", "vorbis", "opus"}  # ffprobe codec names; AAC is checked with the container
@@ -23,7 +23,7 @@ _PASS = re.compile(r"^(full|\d+)@(full|\d+(?:\.\d+)?)$")
 
 
 def over_cap(file) -> str | None:
-    """Name of the MAX_PARSE_BYTES_* variable the file exceeds, if it is media over its cap."""
+    """Name of the CADMUS_MAX_PARSE_BYTES_* variable the file exceeds, if it is media over its cap."""
     kind = sniff(file.path, file.name)
     return CAP_VAR[kind] if kind and MAX_BYTES[kind] and file.size > MAX_BYTES[kind] else None
 

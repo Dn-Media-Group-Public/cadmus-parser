@@ -1,6 +1,6 @@
 # Env-only configuration: one `CADMUS_*` variable set for the overlay builder and for runtime
 
-**Status: AGREED. Every decision below was agreed in discussion, including the assumptions listed under "Assumptions accepted".**
+**Status: IMPLEMENTED. Every decision below was agreed in discussion, including the assumptions listed under "Assumptions accepted".**
 
 ## Problem / Goal
 

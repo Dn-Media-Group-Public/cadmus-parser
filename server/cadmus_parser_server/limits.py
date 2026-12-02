@@ -1,4 +1,4 @@
-"""Per-class limits (docs: PARSE_LIMITS). The wrapper classifies every pulled file by its type (`filetype.detect`), and runs the
+"""Per-class limits (docs: CADMUS_PARSE_LIMITS). The wrapper classifies every pulled file by its type (`filetype.detect`), and runs the
 parser under the per-limit maximum over the classes present. Only the operator sets numbers; every built-in default is finite."""
 
 from cadmus_parser_server.filetype import detect
@@ -32,10 +32,10 @@ def resolve(overrides: dict | None) -> dict:
     """{class: {limit: number}}: built-in of the class, overridden by `default`, overridden by the class. Raises ValueError on a bad key or value."""
     ov = overrides or {}
     if not isinstance(ov, dict) or set(ov) - {"default", *CLASSES}:
-        raise ValueError(f"PARSE_LIMITS keys must be among default, {', '.join(CLASSES)}")
+        raise ValueError(f"CADMUS_PARSE_LIMITS keys must be among default, {', '.join(CLASSES)}")
     for cls, lim in ov.items():
         if not isinstance(lim, dict) or set(lim) - set(NAMES) or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 for v in lim.values()):
-            raise ValueError(f"PARSE_LIMITS[{cls}]: names must be among {', '.join(NAMES)}, values numbers >= 0")
+            raise ValueError(f"CADMUS_PARSE_LIMITS[{cls}]: names must be among {', '.join(NAMES)}, values numbers >= 0")
     return {c: {**BASE, **BUILTIN.get(c, {}), **ov.get("default", {}), **ov.get(c, {})} for c in CLASSES}
 
 

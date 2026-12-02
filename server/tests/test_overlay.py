@@ -1,8 +1,10 @@
 """The overlay generator and the static stack file."""
 
 import json
+import re
 import os
 
+import pytest
 import yaml
 
 from cadmus_parser_server import overlay
@@ -10,29 +12,66 @@ from cadmus_parser_server import overlay
 STACK = os.path.join(os.path.dirname(__file__), "..", "..", "docker-compose.parse.yml")
 
 
-def test_overlay_per_client_networks_env_and_optional_parts():
-    doc = overlay.overlay(["a-web", "b-web"], dev_store="seaweedfs:8333", ocr=True, parser_image="me/parser:1", extra_env={"a-web": {"X": "1"}})
-    assert doc["services"]["parser"] == {"networks": ["a-web-parse", "b-web-parse"], "image": "me/parser:1"}
-    assert doc["services"]["a-web"]["networks"] == ["a-web-parse"] and doc["services"]["a-web"]["environment"] == {
-        "PARSE_URL": "http://parser:8080", "PARSE_TOKEN": "${WRAPPER_TOKEN}", "X": "1"}  # one network per client: the clients cannot reach each other
-    assert doc["networks"] == {"a-web-parse": {"driver": "overlay", "internal": True}, "b-web-parse": {"driver": "overlay", "internal": True}}
-    assert doc["services"]["blob-sidecar"] == {"networks": ["seaweedfs"], "environment": {"PARSE_PROXY_ALLOW": "seaweedfs:8333"}}
-    assert doc["services"]["ocr-sidecar"]["networks"] == ["parse-ocr", "public"] and "NET_ADMIN" in doc["services"]["ocr-sidecar"]["cap_add"]
-    asr = overlay.overlay(["w"], asr=True)["services"]["asr-sidecar"]
-    assert asr["networks"] == ["parse-asr", "public"] and "ASR_PROFILES" in asr["environment"] and "ocr-sidecar" not in overlay.overlay(["w"], asr=True)["services"]
-    cap = overlay.overlay(["w"], caption=True)["services"]["caption-sidecar"]
-    assert cap["networks"] == ["parse-caption", "public"] and "CAPTION_PROFILES" in cap["environment"]
-    lay = overlay.overlay(["w"], layout=True)["services"]["layout-sidecar"]
-    assert lay["networks"] == ["parse-layout", "public"] and "LAYOUT_PROFILES" in lay["environment"]
-    assert overlay.overlay(["w"], network_names={"w": "mine"})["services"]["w"]["networks"] == ["mine"]
-    plain = overlay.overlay(["w"])
-    assert set(plain["services"]) == {"parser", "w"} and "image" not in plain["services"]["parser"]
+BASE = {"CADMUS_WRAPPER_TOKEN": "w-secret"}
+PROFILES = '{"fast": {"base_url": "http://up", "model": "m"}, "slow": {"base_url": "http://up2", "model": "m2"}}'
 
 
-def test_cli_prints_yaml_readable_json(capsys):
-    overlay.main(["--client", "w", "--ocr"])
+def test_networks_dev_store_and_parser_image():
+    doc = overlay.overlay({"CADMUS_NETWORKS": "a-parse,b-parse", "CADMUS_DEV_STORE": "seaweedfs:8333", "CADMUS_PROXY_ALLOW": "x:1", "CADMUS_PARSER_IMAGE": "me/parser:1"})
+    assert doc["services"]["parser"] == {"networks": ["a-parse", "b-parse"], "image": "me/parser:1"}
+    assert doc["networks"] == {n: {"driver": "overlay", "internal": True} for n in ("a-parse", "b-parse")}  # isolation: defined by the library, internal
+    assert doc["services"]["blob-sidecar"] == {"networks": ["seaweedfs"], "environment": {"CADMUS_PROXY_ALLOW": "x:1 seaweedfs:8333"}}
+    assert overlay.overlay({"CADMUS_DEV_STORE": "s:1", "CADMUS_DEV_STORE_NETWORK": "n"})["services"]["blob-sidecar"]["networks"] == ["n"]
+    plain = overlay.overlay({})
+    assert set(plain["services"]) == {"parser"} and "image" not in plain["services"]["parser"] and plain["networks"] == {}
+
+
+def test_sidecar_only_when_profiles_set_and_tokens_are_derived_on_both_sides():
+    assert set(overlay.overlay(BASE)["services"]) == {"parser"}
+    doc = overlay.overlay({**BASE, "CADMUS_OCR_PROFILES": PROFILES, "CADMUS_ASR_PROFILES": PROFILES, "CADMUS_CAPTION_PROFILES": PROFILES, "CADMUS_LAYOUT_PROFILES": PROFILES,
+                           "CADMUS_IMAGE_PREFIX": "reg/", "CADMUS_IMAGE_TAG": "7"})
+    assert set(doc["services"]) == {"parser", "ocr-sidecar", "asr-sidecar", "caption-sidecar", "layout-sidecar"}
+    parser_env = doc["services"]["parser"]["environment"]
+    for f in ("ocr", "asr", "caption", "layout"):
+        sc, F = doc["services"][f"{f}-sidecar"], f.upper()
+        assert sc["networks"] == [f"parse-{f}", "public"] and "NET_ADMIN" in sc["cap_add"] and sc["image"] == f"reg/cadmus-parser-{f}-sidecar:7"
+        profiles = json.loads(sc["environment"][f"CADMUS_{F}_PROFILES"])
+        table = json.loads(parser_env[f"CADMUS_{F}_TABLE"])
+        assert set(table) == {"fast", "slow"} and all(t["url"] == f"http://{f}-sidecar:8080" for t in table.values())
+        assert all(profiles[n]["token"] == table[n]["token"] == overlay.derive("w-secret", f, n) for n in table)  # the same token on both sides
+        assert sc["environment"][f"CADMUS_{F}_ADMIN_TOKEN"] == table["fast"]["admin_token"] == overlay.derive("w-secret", f, "admin")
+        assert profiles["fast"]["base_url"] == "http://up"
+    assert len({overlay.derive("w-secret", "ocr", n) for n in ("fast", "slow", "admin")}) == 3 and overlay.derive("other", "ocr", "fast") != overlay.derive("w-secret", "ocr", "fast")
+    assert parser_env["CADMUS_ASR_FALLBACK_TABLE"] == parser_env["CADMUS_ASR_TABLE"] and parser_env["CADMUS_CAPTION_FALLBACK_TABLE"] == parser_env["CADMUS_CAPTION_TABLE"]
+
+
+def test_no_secret_reaches_a_service_that_does_not_need_it():
+    doc = overlay.overlay({**BASE, "CADMUS_OCR_PROFILES": PROFILES, "CADMUS_ASR_PROFILES": PROFILES, "CADMUS_PROXY_TOKEN": "p", "CADMUS_DEV_STORE": "s:1"})
+    assert not [k for k in doc["services"]["parser"]["environment"] if k.endswith("_PROFILES")]  # upstream keys never on the parser
+    for f, other in (("ocr", "asr"), ("asr", "ocr")):
+        env = json.dumps(doc["services"][f"{f}-sidecar"]["environment"])
+        assert "w-secret" not in env and "p" != env and f"CADMUS_{other.upper()}" not in env and overlay.derive("w-secret", other, "fast") not in env
+    assert "CADMUS_PROXY_TOKEN" not in doc["services"]["blob-sidecar"]["environment"] and "w-secret" not in json.dumps(doc["services"]["blob-sidecar"])
+
+
+def test_errors():
+    with pytest.raises(SystemExit, match="derived"):
+        overlay.overlay({**BASE, "CADMUS_OCR_PROFILES": '{"a": {"token": "mine", "model": "m"}}'})
+    with pytest.raises(SystemExit, match="CADMUS_WRAPPER_TOKEN"):
+        overlay.overlay({"CADMUS_OCR_PROFILES": PROFILES})
+    with pytest.raises(SystemExit, match="JSON object"):
+        overlay.overlay({**BASE, "CADMUS_OCR_PROFILES": "[1]"})
+
+
+def test_cli_reads_the_environment_and_prints_yaml_readable_json(capsys, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["overlay"])
+    monkeypatch.setattr("os.environ", {**BASE, "CADMUS_OCR_PROFILES": PROFILES})
+    overlay.main()
     doc = yaml.safe_load(capsys.readouterr().out)
     assert doc == json.loads(json.dumps(doc)) and "ocr-sidecar" in doc["services"]
+    monkeypatch.setattr("sys.argv", ["overlay", "--ocr"])
+    with pytest.raises(SystemExit):
+        overlay.main()
 
 
 def test_static_stack_file_keeps_the_parser_off_the_internet():
@@ -40,5 +79,23 @@ def test_static_stack_file_keeps_the_parser_off_the_internet():
     assert base["services"]["blob-sidecar"]["networks"] == ["parse-egress", "public"] and "public" not in base["services"]["parser"]["networks"]
     assert all(base["networks"][n]["internal"] for n in ("parse-egress", "parse-ocr"))
     env = base["services"]["parser"]["environment"]
+    assert not [k for k in env if k.endswith("_PROFILES") or "_TABLE" in k] and not [k for k in base["services"]["blob-sidecar"]["environment"] if k != "CADMUS_PROXY_TOKEN" and k != "CADMUS_PROXY_ALLOW"]
     assert "RESEARCH_BLOB_OPTIONS" not in env and "BLOB_TOKEN_SECRET" not in env and "RESEARCH_BLOB_URL" not in env  # no store, no secret: it all comes per job
     assert set(base["services"]["parser"]["cap_add"]) == {"SETUID", "SETGID", "CHOWN", "KILL", "SETPCAP"} and base["services"]["parser"]["cap_drop"] == ["ALL"]
+
+
+def test_config_env_example_documents_every_admin_facing_variable():
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    used = set()
+    for d, _, fs in os.walk(root):
+        if set(os.path.relpath(d, root).split(os.sep)) & {".git", "tests", "docs", ".venv"}:
+            continue
+        for f in fs:
+            if f.endswith((".py", ".yml", ".sh")) or f == "Dockerfile":
+                used |= set(re.findall(r"CADMUS_[A-Z0-9_]+", open(os.path.join(d, f)).read()))
+    internal = {"CADMUS_URL", "CADMUS_TOKEN", "CADMUS_PROXY_HOST", "CADMUS_REPLICA_ID", "CADMUS_PARSE_SCRATCH", "CADMUS_PARSE_UID_BASE", "CADMUS_PARSE_PORT", "CADMUS_LAYOUT_CHAIN"}
+    is_internal = lambda v: v.endswith("_") or v in internal or re.fullmatch(r"CADMUS_(OCR|ASR|CAPTION|LAYOUT)(_FALLBACK)?(_URL|_TOKEN|_TABLE|_ADMIN_TOKEN|_PORT)?|CADMUS_(ASR|CAPTION)_FALLBACK", v)  # noqa: E731
+    documented = set(re.findall(r"^#?(CADMUS_[A-Z0-9_]+)=", open(os.path.join(root, "config.env.example")).read(), re.M))
+    assert "CADMUS_PARSE_LIMITS" in used and "CADMUS_OCR_PROFILES" in used  # the scan found the code
+    assert {v for v in used if not is_internal(v)} - documented == set()
+    assert not [v for v in documented if "_TABLE" in v or v.endswith("_ADMIN_TOKEN")]  # generated, not configuration

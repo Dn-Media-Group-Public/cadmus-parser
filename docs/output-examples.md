@@ -6,7 +6,7 @@ The per-file record of what came out is `index.json` ([reference](reference.md#s
 Output paths and processors: [processors](processors.md), [reference](reference.md).
 
 Every input also gets `metadata/<rel>.yaml` *(if anything was found: EXIF/GPS, Office tracked changes and comments, GDAL/vector CRS and bounds, ffprobe streams, PDF history)*.
-A file over its size cap (`MAX_PARSE_BYTES_*`) gets only that.
+A file over its size cap (`CADMUS_MAX_PARSE_BYTES_*`) gets only that.
 
 ## Documents: Word, Excel, PowerPoint, PDF, EPUB, CSV, JSON, XML, plain text, ...
 
@@ -77,7 +77,7 @@ metadata/data.msgpack.yaml    (if any)
 ## Archives: zip, tar, tgz, 7z, rar, gz, bz2, xz
 
 The archive itself gets no `parsed/`. Every member is unpacked and run through the same chain, and also kept as `original/`. Members nest up to 8 levels
-(`a.zip.d/b.tar.d/c.pdf`), within `MAX_ARCHIVE_MEMBERS` and `MAX_ARCHIVE_BYTES`.
+(`a.zip.d/b.tar.d/c.pdf`), within `CADMUS_MAX_ARCHIVE_MEMBERS` and `CADMUS_MAX_ARCHIVE_BYTES`.
 
 <pre>
 a.zip  -&gt;

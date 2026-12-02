@@ -4,7 +4,7 @@ those are the parser's (server/cadmus_parser_server/layout.py).
 Answer, identical for every engine: `{"engine", "model", "width", "height", "boxes": [{"label": picture|table|text|title|other, "bbox": [x0, y0, x1, y1], "score"}], "score"?,
 "escalate_below"?, "max_figure_members"}`; bbox in pixels of the image that was sent. A `mode: full` profile adds `markdown` to the boxes (reading order) and `"full": true`.
 Unparseable upstream output is a 502, never an empty list. Errors are JSON `{"error": ...}` (400, 401, 413, 415, 502, 503).
-LAYOUT_PROFILES: {name: {token, engine, escalate_below?, max_figure_members?, ...}} (JSON), with engine
+CADMUS_LAYOUT_PROFILES: {name: {token, engine, escalate_below?, max_figure_members?, ...}} (JSON), with engine
 - `yolo-onnx` (in this process, CPU): model_path, score_min?, input_size?, classes?, label_map?
 - `docling-serve`: base_url, auth, mode: layout|full, lang_map?, plus the upstream_auth fields
 - `openai-vlm`: base_url, model, auth, prompt?, format: json|doctags, plus the upstream_auth fields."""
@@ -318,5 +318,5 @@ def make_app(profiles: dict, max_body: int = 10 << 20, max_concurrent: int = 2, 
 
 def app_from_env() -> Starlette:
     e = os.environ
-    return make_app(json.loads(e["LAYOUT_PROFILES"]), int(e.get("LAYOUT_MAX_BODY") or 10 << 20), int(e.get("LAYOUT_MAX_CONCURRENT") or 2), float(e.get("LAYOUT_TIMEOUT") or 120),
-                    admin_token=e.get("LAYOUT_ADMIN_TOKEN") or None, max_calls=int(e.get("PARSE_USAGE_MAX_CALLS") or 20000))
+    return make_app(json.loads(e["CADMUS_LAYOUT_PROFILES"]), int(e.get("CADMUS_LAYOUT_MAX_BODY") or 10 << 20), int(e.get("CADMUS_LAYOUT_MAX_CONCURRENT") or 2), float(e.get("CADMUS_LAYOUT_TIMEOUT") or 120),
+                    admin_token=e.get("CADMUS_LAYOUT_ADMIN_TOKEN") or None, max_calls=int(e.get("CADMUS_PARSE_USAGE_MAX_CALLS") or 20000))

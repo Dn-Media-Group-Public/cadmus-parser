@@ -2,8 +2,8 @@
 
 ## Wrapper HTTP API
 
-Every request carries `Authorization: Bearer <WRAPPER_TOKEN>`. Every non-2xx answer has a JSON body `{"error": "<string>", "traceback"?: "<string>"}`
-(a `traceback` only when the operator set `PARSE_TRACEBACKS=1`). There is **no GET of a job**: read `status.json` and `index.json` from the output base.
+Every request carries `Authorization: Bearer <CADMUS_WRAPPER_TOKEN>`. Every non-2xx answer has a JSON body `{"error": "<string>", "traceback"?: "<string>"}`
+(a `traceback` only when the operator set `CADMUS_PARSE_TRACEBACKS=1`). There is **no GET of a job**: read `status.json` and `index.json` from the output base.
 
 ### `POST /jobs`
 
@@ -17,10 +17,10 @@ Every request carries `Authorization: Bearer <WRAPPER_TOKEN>`. Every non-2xx ans
 - `input.url` / `output.url` are fsspec URLs, the two **base** URLs and all the wrapper knows about layout. The wrapper pulls everything under the input base
   (a prefix, or a single object, which is a one-file tree) into the parser's input directory, relative paths preserved, and uploads what the parser writes
   under the output base. It never interprets the URLs beyond that. Anything fsspec accepts goes through as given: see the [security guide](security.md).
-- `input.options` / `output.options` are the credential for that side (an fsspec `storage_options` fragment), merged over `PARSE_BLOB_OPTIONS`, in memory only.
+- `input.options` / `output.options` are the credential for that side (an fsspec `storage_options` fragment), merged over `CADMUS_PARSE_BLOB_OPTIONS`, in memory only.
   The two sides may be different stores. A GCS downscoped token travels as `gcs_access_token` (a string; `cadmus_parser.wire` converts).
 - `options` is **keyed by processor name**; a processor sees only its own entry. There is no `processor` field: every installed processor that accepts a file runs.
-- `features` is `{name: profile}`; `ocr`, `asr`, `asr-fallback`, `caption`, `caption-fallback` and `layout` ship (primary and fallback model of [ASR](#asr) and [caption](#caption); [figure extraction](#figure-extraction)). `layout` alone takes **an ordered list of profiles** (a string is a chain of one; `[]` = the operator's `LAYOUT_DEFAULT_CHAIN`). Unknown name or profile, or a `layout` profile outside `LAYOUT_ALLOWED`: 400.
+- `features` is `{name: profile}`; `ocr`, `asr`, `asr-fallback`, `caption`, `caption-fallback` and `layout` ship (primary and fallback model of [ASR](#asr) and [caption](#caption); [figure extraction](#figure-extraction)). `layout` alone takes **an ordered list of profiles** (a string is a chain of one; `[]` = the operator's `CADMUS_LAYOUT_DEFAULT_CHAIN`). Unknown name or profile, or a `layout` profile outside `CADMUS_LAYOUT_ALLOWED`: 400.
 - No class or limit fields: the wrapper picks the media class itself and only the operator sets numbers.
 
 Answers: `202 {"status": "running", "id": "<opaque job id>", "owner": "<ip:port>"}`; `400` bad body, unknown feature or profile, credential rejected or output base
@@ -47,9 +47,9 @@ Written under the output base; `index.json` first, then `status.json`. Never lis
 {"status": "running" | "done" | "failed", "owner_replica": "...", "updated": 1700000000.0, "error"?: "...", "traceback"?: "...", "usage"?: {"calls": [...], "truncated": false, "error"?: "..."}}
 ```
 
-`usage` is written once the job ends (done or failed), only if the job asked for a feature whose sidecar reports usage (`admin_token` in its `<PREFIX>_PROFILES`
+`usage` is written once the job ends (done or failed), only if the job asked for a feature whose sidecar reports usage (`admin_token` in its generated `CADMUS_<F>_TABLE`
 entry). One record per upstream attempt, written by the trusted sidecar, never the processor: `{"feature", "profile", "model", "outcome": "ok" | "error" (a sidecar
-may also use "invalid" | "blocked"), "unit": "tokens" | "audio_seconds", "input", "output", "t"}`. At most `PARSE_USAGE_MAX_CALLS` records are kept (first ones),
+may also use "invalid" | "blocked"), "unit": "tokens" | "audio_seconds", "input", "output", "t"}`. At most `CADMUS_PARSE_USAGE_MAX_CALLS` records are kept (first ones),
 then `truncated` is true. `error` means a sidecar could not be reached to register or collect: the job result is unaffected and the records of that feature are missing.
 See also: [Plan: sidecar usage reporting](implemented-plans/03-sidecar-usage-reporting.md)
 
@@ -67,7 +67,7 @@ See also: [Plan: sidecar usage reporting](implemented-plans/03-sidecar-usage-rep
 - `size` is the wrapper's own `fstat` for inputs and outputs; the size of an archive **member** is processor-claimed (it exists only in the parser's scratch).
 - `content_type`, `meta` (an object of at most 2000 bytes as JSON, passed through) and `notes` (one string per entry, several joined with newlines) are declared
   by processors: **untrusted** and size-capped.
-- Archives nest to 8 levels and `MAX_ARCHIVE_MEMBERS` entries; past either, a wrapper-level note says so and the job does not fail.
+- Archives nest to 8 levels and `CADMUS_MAX_ARCHIVE_MEMBERS` entries; past either, a wrapper-level note says so and the job does not fail.
 - The reason a job failed is `error` in `status.json`, not in the index.
 
 ## The worker protocol
@@ -93,55 +93,62 @@ Group `cadmus_parser.processors`; see [How to write a processor](processors.md).
 `docker-compose.parse.yml` is a swarm stack file (deploy with `docker stack deploy -c docker-compose.parse.yml -c overlay.yml ...`). It defines:
 
 - `parser`: the wrapper; capabilities `SETUID SETGID CHOWN KILL SETPCAP` only (the entrypoint drops the rest and sets `no_new_privs`); networks `parse-egress`, `parse-ocr`
-  (both `internal`); `PARSE_REPLICAS` replicas, each with its own uid pool.
-- `blob-sidecar`: squid with Basic auth on every request, behind iptables rules for its own uid (public internet only; `PARSE_PROXY_ALLOW` = space-separated
+  (both `internal`); `CADMUS_PARSE_REPLICAS` replicas, each with its own uid pool.
+- `blob-sidecar`: squid with Basic auth on every request, behind iptables rules for its own uid (public internet only; `CADMUS_PROXY_ALLOW` = space-separated
   `host:port` exceptions, for a store inside your stack); networks `parse-egress` and `public`.
 - the `public` network (the way out of the proxy); the same definition may be in your own stack file.
 
-The overlay (`python -m cadmus_parser_server.overlay --client web --client worker [--dev-store host:port] [--ocr] [--asr] [--caption] [--layout] [--parser-image my/parser:1]`) adds a
-network `<client>-parse` per client service that only that client and the parser are on, `PARSE_URL=http://parser:8080` and
-`PARSE_TOKEN=${WRAPPER_TOKEN}` in each client, your image for `parser`, the dev store's network for the proxy and the `ocr-sidecar` / `asr-sidecar` / `caption-sidecar` / `layout-sidecar` with `--ocr` / `--asr` / `--caption` / `--layout`.
+The overlay (`python -m cadmus_parser_server.overlay`) takes no arguments: it reads the environment (`config.env.example` lists every variable) and prints the stack file overlay.
+Deploy with `docker stack deploy -c docker-compose.parse.yml -c yours.yml -c overlay.yml ...`, the overlay last. It adds:
+
+- the networks of `CADMUS_NETWORKS` (comma or space separated), each defined `{driver: overlay, internal: true}`, with the `parser` on them. The library never touches a client service: your stack file attaches
+  your services to those networks, by name and **without a definition** (`networks: { app-parse: }`; it validates only deployed together with the library's files, and the overlay's definition must come last to win),
+  and sets their `CADMUS_URL=http://parser:8080` and `CADMUS_TOKEN` (= `CADMUS_WRAPPER_TOKEN`). Use one network per client: clients must not reach each other through the parser.
+- `CADMUS_PARSER_IMAGE` as the image of `parser`; `CADMUS_DEV_STORE` (`host:port`, appended to `CADMUS_PROXY_ALLOW`) and `CADMUS_DEV_STORE_NETWORK` (default: the host name) for the egress proxy.
+- a sidecar (`ocr-sidecar`, `asr-sidecar`, `caption-sidecar`, `layout-sidecar`) with its image, network and tables exactly when its `CADMUS_<F>_PROFILES` is set.
+  The parser's table `CADMUS_<F>_TABLE` (`{profile: {url, token, admin_token}}`; `CADMUS_ASR_FALLBACK_TABLE` and `CADMUS_CAPTION_FALLBACK_TABLE` from the same profiles) is **generated**, not configuration.
+  Sidecar tokens are derived: `token(feature, profile) = hex(HMAC-SHA256(key = CADMUS_WRAPPER_TOKEN, msg = "<feature>:<profile>"))`, `admin_token` with the profile `admin`; the same value goes into the sidecar's
+  profile entry and the parser's table. A `token` in a profile entry is an error. The overlay therefore contains secrets: create it with restrictive permissions, never commit or log it.
+
+Every secret goes only to the services that read it: the parser never gets a `CADMUS_<F>_PROFILES` (upstream keys), a sidecar only its own table and settings, `blob-sidecar` only the proxy token and allow list.
+See also: [Plan: Env-only configuration](implemented-plans/env-only-config.md)
 
 ## Environment variables
 
 | Variable | Used by | Meaning |
 |---|---|---|
-| `WRAPPER_TOKEN` | parser; clients as `PARSE_TOKEN` | the wrapper's bearer token (a secret) |
-| `PROXY_TOKEN` | parser, blob-sidecar | the wrapper's credential to the egress proxy; different from `WRAPPER_TOKEN` |
-| `PARSE_PROXY_HOST` | parser | `host:port` of the proxy (stack file: `blob-sidecar:3128`) |
-| `PARSE_PROXY_ALLOW` | blob-sidecar | `host:port` exceptions to "public internet only" |
-| `PARSE_BLOB_OPTIONS` | parser | JSON fsspec options merged under every credential (endpoint ...); **no secrets** |
-| `OCR_PROFILES` | parser | JSON `{profile: {url, token}}`: the sidecar to use and its token; the parser gets only the requested profile's. (The ocr-sidecar's own `OCR_PROFILES` is a different table.) |
-| `<PREFIX>_PROFILES[...].admin_token` | parser | optional, per profile entry: the sidecar's `<PREFIX>_ADMIN_TOKEN`; enables usage reporting for that sidecar (never reaches the parser) |
-| `PARSE_USAGE_MAX_CALLS` | parser, sidecars | most usage records kept per job (default 20000) |
-| `OCR_ADMIN_TOKEN` | ocr-sidecar | enables the admin routes for usage reporting |
-| `ASR_PROFILES`, `ASR_FALLBACK_PROFILES` | parser (stack file: `PARSE_ASR_TABLE`, `PARSE_ASR_FALLBACK_TABLE`) | like `OCR_PROFILES`, for `features.asr` and `features.asr-fallback` (both may name profiles of the same sidecar) |
-| `ASR_PROFILES`, `ASR_ADMIN_TOKEN`, `ASR_MAX_BODY`, `ASR_MAX_CONCURRENT`, `ASR_TIMEOUT` | asr-sidecar | its own profile table (see ASR below), usage reporting, caps |
-| `CAPTION_PROFILES`, `CAPTION_FALLBACK_PROFILES` | parser (stack file: `PARSE_CAPTION_TABLE`, `PARSE_CAPTION_FALLBACK_TABLE`) | like `ASR_PROFILES`, for `features.caption` and `features.caption-fallback` |
-| `CAPTION_PROFILES`, `CAPTION_ADMIN_TOKEN`, `CAPTION_MAX_BODY`, `CAPTION_MAX_CONCURRENT`, `CAPTION_TIMEOUT` | caption-sidecar | its own profile table (see Caption below), usage reporting, caps |
-| `CAPTION_TIMEOUT`, `CAPTION_BUSY_WAIT` | parser (forwarded) | seconds per sidecar call (default 120); seconds to wait, times the try number, on a 503 (default 3, up to 5 tries) |
-| `ASR_TIMEOUT`, `ASR_BUSY_WAIT` | parser (forwarded) | seconds per sidecar call (default 600); seconds to wait, times the try number, when the sidecar answers 503 (default 3, up to 5 tries) |
-| `LAYOUT_PROFILES` | parser (stack file: `PARSE_LAYOUT_TABLE`) | like `OCR_PROFILES`, for `features.layout`; the parser gets `LAYOUT_CHAIN` = the profiles the job named, in order (`[{name, url, token}]`) |
-| `LAYOUT_DEFAULT_CHAIN`, `LAYOUT_ALLOWED` | parser | profile names: the chain used when a job asks for `layout` without naming profiles; the profiles a job may name (unset = all, a one-name list forces that profile) |
-| `LAYOUT_PROFILES`, `LAYOUT_ADMIN_TOKEN`, `LAYOUT_MAX_BODY`, `LAYOUT_MAX_CONCURRENT`, `LAYOUT_TIMEOUT` | layout-sidecar | its own profile table (see Figure extraction below), usage reporting, caps |
-| `LAYOUT_TIMEOUT`, `LAYOUT_BUSY_WAIT` | parser (forwarded) | seconds per sidecar call (default 120); seconds to wait, times the try number, on a 503 (default 3, up to 5 tries) |
-| `OCR_LANGS`, `OCR_DEFAULT_LANGS` | parser (forwarded) | installed Tesseract packs; the default languages (BCP 47) a job gets when it selects none: see [OCR languages](parser-image.md#ocr-languages) |
-| `PARSE_POOL_SIZE` | parser | parsers per replica (default 4); a full replica answers 503 |
-| `PARSE_UID_BASE` | parser | first pool uid (default 20000) |
-| `PARSE_SCRATCH` | parser | scratch area (default `/scratch`; an anonymous volume) |
-| `PARSE_LIMITS` | parser | JSON limits per class, below |
-| `PARSE_PASS_ENV` | parser | extra variable names the parser process may see (processor settings, never secrets) |
-| `PARSE_TRACEBACKS` | parser | `1`: tracebacks in `status.json` and error bodies |
-| `PARSE_PORT` | parser | listen port (default 8080) |
-| `REPLICA_ID` | parser | name in `owner_replica` (stack file: the task slot) |
-| `PARSE_MEMBER_WORKERS` | parser | threads of `ctx.recurse_many` (default 4) |
-| `MAX_SYNTHETIC_MEMBERS` | parser | cap of synthetic members (chunks, windows) per job (default 10000); see [processor handoff](implemented-plans/01-processor-handoff.md) |
-| `MAX_ARCHIVE_MEMBERS` | parser | cap of nested index entries per job (default 50000), also used by the `files` processor |
-| `MAX_PARSE_BYTES_FILES`, `MAX_PARSE_BYTES_IMAGE`, `MAX_PARSE_BYTES_VIDEO`, `MAX_PARSE_BYTES_SOUND` (each falls back to `MAX_PARSE_BYTES`; see [per-processor size caps](implemented-plans/parse-bytes-per-processor.md)), `MAX_PARSE_BYTES`, `MAX_ARCHIVE_BYTES`, `METADATA_TIMEOUT`, `METADATA_MAX_MEM`, `METADATA_MAX_BYTES`, `OCR_TIMEOUT`, `OCR_LANGS`, `OCR_MIN_CONF`, `OCR_MIN_CHARS`, `OCR_DPI`, `OCR_MAX_PAGES`, `OCR_MAX_SIDE`, `OCR_TESSERACT_TIMEOUT` | parser (forwarded) | settings of the default `files` processor |
-| `PARSE_REPLICAS`, `PARSE_MEMORY` | stack file | replicas (default 1) and memory limit per replica (default 8g) |
-| `OCR_MAX_BODY`, `OCR_MAX_CONCURRENT`, `OCR_TIMEOUT` | ocr-sidecar | its caps (see [the protocol](sidecar-protocol.md)) |
+| `CADMUS_WRAPPER_TOKEN` | parser; clients as `CADMUS_TOKEN` | the wrapper's bearer token (a secret) |
+| `CADMUS_PROXY_TOKEN` | parser, blob-sidecar | the wrapper's credential to the egress proxy; different from `CADMUS_WRAPPER_TOKEN` |
+| `CADMUS_PROXY_HOST` | parser | `host:port` of the proxy (stack file: `blob-sidecar:3128`) |
+| `CADMUS_PROXY_ALLOW` | blob-sidecar | `host:port` exceptions to "public internet only" |
+| `CADMUS_PARSE_BLOB_OPTIONS` | parser | JSON fsspec options merged under every credential (endpoint ...); **no secrets** |
+| `CADMUS_OCR_PROFILES` | ocr-sidecar (overlay builder) | JSON `{profile: {base_url, model, auth, ...}}`: the real definition of the engine; a sidecar exists when this is set. The parser's `CADMUS_OCR_TABLE` `{profile: {url, token, admin_token}}` is generated from it |
+| `CADMUS_PARSE_USAGE_MAX_CALLS` | parser, sidecars | most usage records kept per job (default 20000) |
+| `CADMUS_<F>_ADMIN_TOKEN` | sidecars | derived by the overlay (usage reporting); not set by you |
+| `CADMUS_ASR_PROFILES`, `CADMUS_ASR_MAX_BODY`, `CADMUS_ASR_MAX_CONCURRENT`, `CADMUS_ASR_TIMEOUT` | asr-sidecar | its own profile table (see ASR below), usage reporting, caps |
+| `CADMUS_CAPTION_PROFILES`, `CADMUS_CAPTION_MAX_BODY`, `CADMUS_CAPTION_MAX_CONCURRENT`, `CADMUS_CAPTION_TIMEOUT` | caption-sidecar | its own profile table (see Caption below), usage reporting, caps |
+| `CADMUS_CAPTION_TIMEOUT`, `CADMUS_CAPTION_BUSY_WAIT` | parser (forwarded) | seconds per sidecar call (default 120); seconds to wait, times the try number, on a 503 (default 3, up to 5 tries) |
+| `CADMUS_ASR_TIMEOUT`, `CADMUS_ASR_BUSY_WAIT` | parser (forwarded) | seconds per sidecar call (default 600); seconds to wait, times the try number, when the sidecar answers 503 (default 3, up to 5 tries) |
+| `CADMUS_LAYOUT_DEFAULT_CHAIN`, `CADMUS_LAYOUT_ALLOWED` | parser | (the parser gets `CADMUS_LAYOUT_CHAIN` = the profiles the job named, in order, `[{name, url, token}]`) profile names: the chain used when a job asks for `layout` without naming profiles; the profiles a job may name (unset = all, a one-name list forces that profile) |
+| `CADMUS_LAYOUT_PROFILES`, `CADMUS_LAYOUT_MAX_BODY`, `CADMUS_LAYOUT_MAX_CONCURRENT`, `CADMUS_LAYOUT_TIMEOUT` | layout-sidecar | its own profile table (see Figure extraction below), usage reporting, caps |
+| `CADMUS_LAYOUT_TIMEOUT`, `CADMUS_LAYOUT_BUSY_WAIT` | parser (forwarded) | seconds per sidecar call (default 120); seconds to wait, times the try number, on a 503 (default 3, up to 5 tries) |
+| `CADMUS_OCR_LANGS`, `CADMUS_OCR_DEFAULT_LANGS` | parser (forwarded) | installed Tesseract packs; the default languages (BCP 47) a job gets when it selects none: see [OCR languages](parser-image.md#ocr-languages) |
+| `CADMUS_PARSE_POOL_SIZE` | parser | parsers per replica (default 4); a full replica answers 503 |
+| `CADMUS_PARSE_UID_BASE` | parser | first pool uid (default 20000) |
+| `CADMUS_PARSE_SCRATCH` | parser | scratch area (default `/scratch`; an anonymous volume) |
+| `CADMUS_PARSE_LIMITS` | parser | JSON limits per class, below |
+| `CADMUS_PARSE_PASS_ENV` | parser | extra variable names the parser process may see (processor settings, never secrets) |
+| `CADMUS_PARSE_TRACEBACKS` | parser | `1`: tracebacks in `status.json` and error bodies |
+| `CADMUS_PARSE_PORT` | parser | listen port (default 8080) |
+| `CADMUS_REPLICA_ID` | parser | name in `owner_replica` (stack file: the task slot) |
+| `CADMUS_PARSE_MEMBER_WORKERS` | parser | threads of `ctx.recurse_many` (default 4) |
+| `CADMUS_MAX_SYNTHETIC_MEMBERS` | parser | cap of synthetic members (chunks, windows) per job (default 10000); see [processor handoff](implemented-plans/01-processor-handoff.md) |
+| `CADMUS_MAX_ARCHIVE_MEMBERS` | parser | cap of nested index entries per job (default 50000), also used by the `files` processor |
+| `CADMUS_MAX_PARSE_BYTES_FILES`, `CADMUS_MAX_PARSE_BYTES_IMAGE`, `CADMUS_MAX_PARSE_BYTES_VIDEO`, `CADMUS_MAX_PARSE_BYTES_SOUND` (each falls back to `CADMUS_MAX_PARSE_BYTES`; see [per-processor size caps](implemented-plans/parse-bytes-per-processor.md)), `CADMUS_MAX_PARSE_BYTES`, `CADMUS_MAX_ARCHIVE_BYTES`, `CADMUS_METADATA_TIMEOUT`, `CADMUS_METADATA_MAX_MEM`, `CADMUS_METADATA_MAX_BYTES`, `CADMUS_OCR_TIMEOUT`, `CADMUS_OCR_LANGS`, `CADMUS_OCR_MIN_CONF`, `CADMUS_OCR_MIN_CHARS`, `CADMUS_OCR_DPI`, `CADMUS_OCR_MAX_PAGES`, `CADMUS_OCR_MAX_SIDE`, `CADMUS_OCR_TESSERACT_TIMEOUT` | parser (forwarded) | settings of the default `files` processor |
+| `CADMUS_PARSE_REPLICAS`, `CADMUS_PARSE_MEMORY` | stack file | replicas (default 1) and memory limit per replica (default 8g) |
+| `CADMUS_OCR_MAX_BODY`, `CADMUS_OCR_MAX_CONCURRENT`, `CADMUS_OCR_TIMEOUT` | ocr-sidecar | its caps (see [the protocol](sidecar-protocol.md)) |
 
-## Limits: `PARSE_LIMITS`
+## Limits: `CADMUS_PARSE_LIMITS`
 
 JSON, nested by class and then limit name:
 
@@ -180,7 +187,7 @@ permission on the input base); after the pull and classification, against the jo
 
 `features: {"asr": "<profile>", "asr-fallback": "<profile>"}` (the fallback is optional) turns on transcription of audio and of video with sound. Needs `media-decode`
 (its `audio.opus`) and `ffmpeg`. Options, `options["asr"]`: `chunk_seconds` (300; 0 = the whole file), `chunk_overlap_seconds` (30), `language` (unset: the model detects it),
-`context` (names, terminology, topics; for a `transcriptions` model write it as transcript-style text), `workers` (4, capped by `PARSE_MEMBER_WORKERS`).
+`context` (names, terminology, topics; for a `transcriptions` model write it as transcript-style text), `workers` (4, capped by `CADMUS_PARSE_MEMBER_WORKERS`).
 
 Output, `asr/<file.rel>/transcript.json` (the processors' own record: advisory; trusted cost data is the sidecar's usage record in `status.json`):
 
@@ -194,7 +201,7 @@ Output, `asr/<file.rel>/transcript.json` (the processors' own record: advisory; 
 filter; `failed` = no usable text and not (only) blocked. The job's `asr-split` raises (a note on the input's entry) only if no chunk has text. `speaker_scope` is `partial`
 when two chunks' speaker labels could not be matched (no matchable speech in their overlap), so the same person may appear under several labels.
 
-The `asr-sidecar` profile table (`ASR_PROFILES`): `{name: {token, base_url, model, backend: "transcriptions" (default) | "chat", auth: none|bearer|google|oauth2, api_key?, audience?, prompt?,
+The `asr-sidecar` profile table (`CADMUS_ASR_PROFILES`): `{name: {base_url, model, backend: "transcriptions" (default) | "chat", auth: none|bearer|google|oauth2, api_key?, audience?, prompt?,
 max_output_tokens? (chat, default 32768), audio_format? (chat, default "ogg"), response_format? (transcriptions, default "verbose_json"; "diarized_json" for speakers), form? (extra form fields)}}`.
 It makes one upstream call and does no retry, validation or fallback. `chat` exists for languages without a diarization model (the audio goes to an audio-capable LLM, the answer is
 JSON-schema constrained segments `{start: "MM:SS", speaker, text}`).
@@ -218,7 +225,7 @@ See also: [Plan: Frame OCR](implemented-plans/06-frame-ocr.md)
 
 `features: {"caption": "<profile>", "caption-fallback": "<profile>"}` (the fallback is optional) turns on captions of images and of video keyframes by a vision model. Needs `media-decode`
 (its keyframes, `web.png`) and, for scaling, `Pillow`. Options, `options["caption"]`: `max_side` (1536; frames are scaled down to this before sending), `window_frames` (20, at most 20;
-consecutive keyframes captioned together), `workers` (4, capped by `PARSE_MEMBER_WORKERS`). An image is one unit, a video is one unit per window of keyframes.
+consecutive keyframes captioned together), `workers` (4, capped by `CADMUS_PARSE_MEMBER_WORKERS`). An image is one unit, a video is one unit per window of keyframes.
 
 Output, `caption/<file.rel>/captions.json` (the processors' own record: advisory; trusted cost data is the sidecar's usage record in `status.json`):
 
@@ -238,7 +245,7 @@ client-credentials grant: `token_url`, `client_id`, `client_secret` (or `client_
 it and retries once. A failing token endpoint answers `502 {"error": "oauth2 token: <status>"}` and writes no usage row. Missing `token_url`/`client_id`/secret fails the sidecar at start.
 The pinned egress of the sidecar also allows the `token_url` host. See also: [Plan: OAuth2 upstream auth](implemented-plans/oauth2-upstream-auth.md)
 
-The `caption-sidecar` profile table (`CAPTION_PROFILES`): `{name: {token, base_url, model, auth: none|bearer|google|oauth2, api_key?, audience?, prompt?, max_output_tokens? (default 2048)}}`
+The `caption-sidecar` profile table (`CADMUS_CAPTION_PROFILES`): `{name: {base_url, model, auth: none|bearer|google|oauth2, api_key?, audience?, prompt?, max_output_tokens? (default 2048)}}`
 (OpenAI-compatible chat completions, frames as `image_url` data URIs). `POST /process`: an image body (`image/*`), or `multipart/mixed` of up to 20 `image/*` parts with `X-Frame-Times`
 (seconds, comma separated, one per part); answer `{text, finish_reason, block_reason, model}`. One upstream call, no retry, validation or fallback.
 See also: [Plan: Caption](implemented-plans/05-caption.md)
@@ -268,6 +275,6 @@ full-resolution page, "page_size", "score", "profile", "engine"}]`. Notes name t
 the parse: the page keeps its OCR text and a note says why. Past the cap the remaining figures are not extracted and a note says so. A `docling-serve` profile with `mode: full` also gives the page text
 (reading order, headings, tables as Markdown, `![](page-0003/fig-1.png)` links) which **replaces** that page's Tesseract/`ocr` text, and tables as `page-0003/table-1.md` members; other profiles never change the page text.
 
-The `layout-sidecar` profile table (`LAYOUT_PROFILES`): `{name: {token, engine: yolo-onnx|docling-serve|openai-vlm, escalate_below?, max_figure_members?, ...}}` with `yolo-onnx`: `model_path` (a file in the image: weights are baked in at build time), `score_min?`, `input_size?`,
+The `layout-sidecar` profile table (`CADMUS_LAYOUT_PROFILES`): `{name: {engine: yolo-onnx|docling-serve|openai-vlm, escalate_below?, max_figure_members?, ...}}` with `yolo-onnx`: `model_path` (a file in the image: weights are baked in at build time), `score_min?`, `input_size?`,
 `classes?`, `label_map?`; `docling-serve`: `base_url` (directly, or a LiteLLM pass-through route), `auth`, `mode: layout|full`, `lang_map?`; `openai-vlm`: `base_url`, `model`, `auth`, `prompt?`, `format: json|doctags`.
 See also: [Plan: Figure extraction](implemented-plans/figure-extraction.md)

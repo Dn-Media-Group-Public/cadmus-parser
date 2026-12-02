@@ -2,7 +2,7 @@
 runs the processor chain on it as a synthetic member; `caption-primary`, `caption-fallback` and `caption-skip` (cadmus's own priority order) caption one unit each
 through the caption sidecar; `caption-split` then writes `caption/<file.rel>/captions.json`, the only output. A unit's result is a scratch file in the claiming
 processor's `ctx.dir()` (`caption.json`, or `attempt.json` for a failed attempt). Options: `options["caption"]` (shared by all four): max_side (1536), window_frames (20),
-workers (4). Env: CAPTION_URL/CAPTION_TOKEN (job asked for `caption`), CAPTION_FALLBACK_URL/CAPTION_FALLBACK_TOKEN (`caption-fallback`)."""
+workers (4). Env: CADMUS_CAPTION_URL/CADMUS_CAPTION_TOKEN (job asked for `caption`), CADMUS_CAPTION_FALLBACK_URL/CADMUS_CAPTION_FALLBACK_TOKEN (`caption-fallback`)."""
 
 import io
 import json
@@ -18,8 +18,8 @@ from cadmus_parser_server.asr import HANDLERS
 
 DEFAULTS = {"max_side": 1536, "window_frames": 20, "workers": 4}
 MAX_FRAMES = 20  # the sidecar's limit
-TIMEOUT = int(os.environ.get("CAPTION_TIMEOUT") or 120)
-BUSY_RETRIES, BUSY_WAIT = 5, float(os.environ.get("CAPTION_BUSY_WAIT") or 3)  # 503 = the sidecar is full: wait, not an attempt
+TIMEOUT = int(os.environ.get("CADMUS_CAPTION_TIMEOUT") or 120)
+BUSY_RETRIES, BUSY_WAIT = 5, float(os.environ.get("CADMUS_CAPTION_BUSY_WAIT") or 3)  # 503 = the sidecar is full: wait, not an attempt
 UNIT_NAME = re.compile(r"^window-\d{4,}\.json$")
 
 
@@ -127,11 +127,11 @@ class _Unit:
 
 
 class CaptionPrimary(_Unit):
-    name, role, env = "caption-primary", "primary", "CAPTION"
+    name, role, env = "caption-primary", "primary", "CADMUS_CAPTION"
 
 
 class CaptionFallback(_Unit):
-    name, role, env, after = "caption-fallback", "fallback", "CAPTION_FALLBACK", ("caption-primary",)
+    name, role, env, after = "caption-fallback", "fallback", "CADMUS_CAPTION_FALLBACK", ("caption-primary",)
 
 
 class CaptionSkip:
@@ -160,7 +160,7 @@ class CaptionSplit:
     name, top_dirs, after, before = "caption-split", ("caption",), ("media-decode",), HANDLERS
 
     def accepts(self, file) -> bool:
-        return bool(os.environ.get("CAPTION_URL") and os.environ.get("CAPTION_TOKEN")) and file.index_address is None
+        return bool(os.environ.get("CADMUS_CAPTION_URL") and os.environ.get("CADMUS_CAPTION_TOKEN")) and file.index_address is None
 
     def units(self, file, ctx, o) -> tuple[str, list]:
         dec = os.path.join(ctx.work, "media-decode", file.rel)

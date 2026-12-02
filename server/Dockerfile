@@ -1,4 +1,4 @@
-# A ready-made parser image (wrapper plus the default processors and every tool they use: unar, exiftool, ffmpeg, flac, libmagic, Tesseract with the default OCR_LANGS nor+eng): enough to try cadmus, or to run as is. For your own processors
+# A ready-made parser image (wrapper plus the default processors and every tool they use: unar, exiftool, ffmpeg, flac, libmagic, Tesseract with the default CADMUS_OCR_LANGS nor+eng): enough to try cadmus, or to run as is. For your own processors
 # or tools build your own: docs/parser-image.md. Build context: the repo root (docker build -f server/Dockerfile -t cadmus-parser:local .).
 FROM debian:bookworm-slim
 ENV PATH=/venv/bin:$PATH

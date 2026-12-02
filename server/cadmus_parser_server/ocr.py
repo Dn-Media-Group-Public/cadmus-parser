@@ -1,6 +1,6 @@
 """OCR of images and scanned PDF pages (docs/implemented-plans/ocr-hybrid.md): Tesseract first, the OCR sidecar when the result is poor; `ocr_page` is the one place where
 the work for a page happens (OCR, the figure-extraction gate, the layout chain, crops: docs/implemented-plans/figure-extraction.md).
-The wrapper puts OCR_URL and OCR_TOKEN in the environment only when the job asked for remote OCR (`features.ocr`); without them there is
+The wrapper puts CADMUS_OCR_URL and CADMUS_OCR_TOKEN in the environment only when the job asked for remote OCR (`features.ocr`); without them there is
 no remote code path. A failure (sidecar down, timeout, token or endpoint error) never fails the parse: Tesseract's text is kept and noted."""
 
 import io
@@ -10,26 +10,26 @@ import urllib.request
 
 from cadmus_parser_server import layout
 
-TIMEOUT = int(os.environ.get("OCR_TIMEOUT") or 120)
-LANGS = os.environ.get("OCR_LANGS") or "nor+eng"  # the Tesseract packs installed in the image (native names): what a job may select from
-DEFAULT_LANGS = os.environ.get("OCR_DEFAULT_LANGS") or ""  # BCP 47 tags, a subset of the available ones; a job's options["ocr"]["langs"] overrides it
-MIN_CONF = int(os.environ.get("OCR_MIN_CONF") or 70)
-MIN_CHARS = int(os.environ.get("OCR_MIN_CHARS") or 20)  # accepted Tesseract text below this is poor; a PDF page below it counts as scanned
-DPI = int(os.environ.get("OCR_DPI") or 200)
-MAX_PAGES = int(os.environ.get("OCR_MAX_PAGES") or 50)
-MAX_SIDE = int(os.environ.get("OCR_MAX_SIDE") or 2000)
-TESSERACT_TIMEOUT = int(os.environ.get("OCR_TESSERACT_TIMEOUT") or 60)
+TIMEOUT = int(os.environ.get("CADMUS_OCR_TIMEOUT") or 120)
+LANGS = os.environ.get("CADMUS_OCR_LANGS") or "nor+eng"  # the Tesseract packs installed in the image (native names): what a job may select from
+DEFAULT_LANGS = os.environ.get("CADMUS_OCR_DEFAULT_LANGS") or ""  # BCP 47 tags, a subset of the available ones; a job's options["ocr"]["langs"] overrides it
+MIN_CONF = int(os.environ.get("CADMUS_OCR_MIN_CONF") or 70)
+MIN_CHARS = int(os.environ.get("CADMUS_OCR_MIN_CHARS") or 20)  # accepted Tesseract text below this is poor; a PDF page below it counts as scanned
+DPI = int(os.environ.get("CADMUS_OCR_DPI") or 200)
+MAX_PAGES = int(os.environ.get("CADMUS_OCR_MAX_PAGES") or 50)
+MAX_SIDE = int(os.environ.get("CADMUS_OCR_MAX_SIDE") or 2000)
+TESSERACT_TIMEOUT = int(os.environ.get("CADMUS_OCR_TESSERACT_TIMEOUT") or 60)
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif", "image/tiff", "image/bmp"}
 
 
 def enabled() -> bool:
-    return bool(os.environ.get("OCR_URL") and os.environ.get("OCR_TOKEN"))
+    return bool(os.environ.get("CADMUS_OCR_URL") and os.environ.get("CADMUS_OCR_TOKEN"))
 
 
 def remote_ocr(image: bytes, content_type: str = "image/png", tags: list | None = None) -> str:
     """Transcript of a PNG/JPEG (already downscaled) from the profile this job was given. Raises on any failure."""
-    req = urllib.request.Request(os.environ["OCR_URL"].rstrip("/") + "/process", data=image, method="POST",
-                                 headers={"Authorization": f"Bearer {os.environ['OCR_TOKEN']}", "Content-Type": content_type, **({"X-Language": ",".join(tags)} if tags else {})})
+    req = urllib.request.Request(os.environ["CADMUS_OCR_URL"].rstrip("/") + "/process", data=image, method="POST",
+                                 headers={"Authorization": f"Bearer {os.environ['CADMUS_OCR_TOKEN']}", "Content-Type": content_type, **({"X-Language": ",".join(tags)} if tags else {})})
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:  # a proxy variable in the environment would not be honoured here: there is none
         return r.read().decode("utf-8", "replace")  # the sidecar protocol: the transcript is the text/plain response body
 
@@ -41,7 +41,7 @@ TESS = {"en": "eng", "nb": "nor", "nn": "nor", "no": "nor", "da": "dan", "sv": "
 
 
 def resolve_langs(requested, note=lambda s: None) -> tuple[str, list]:
-    """(Tesseract `lang` string, BCP 47 tags for the remote engines) from the job's `options["ocr"]["langs"]` (a list of BCP 47 tags), else OCR_DEFAULT_LANGS. A tag with no pack
+    """(Tesseract `lang` string, BCP 47 tags for the remote engines) from the job's `options["ocr"]["langs"]` (a list of BCP 47 tags), else CADMUS_OCR_DEFAULT_LANGS. A tag with no pack
     mapping or no installed pack is dropped with a note; with nothing left (or nothing asked) every installed pack is used and the remote engines get no hint."""
     asked = requested if requested else re.split(r"[\s,+]+", DEFAULT_LANGS.strip())
     asked = [t for t in asked if isinstance(t, str) and t]

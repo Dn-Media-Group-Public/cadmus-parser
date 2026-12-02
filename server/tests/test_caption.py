@@ -80,11 +80,11 @@ def run_job(monkeypatch, fake, features, kind="image", n_keyframes=3, options=No
         json.dump([{"n": i, "t": i * 10.0} for i in range(n_keyframes)], open(f"{dec}/keyframes.json", "w"))
     json.dump(d, open(f"{dec}/decode.json", "w"))
     monkeypatch.setattr(caption, "BUSY_WAIT", 0)
-    for prefix, tok in (("CAPTION", "t1"), ("CAPTION_FALLBACK", "t2")):
+    for prefix, tok in (("CADMUS_CAPTION", "t1"), ("CADMUS_CAPTION_FALLBACK", "t2")):
         monkeypatch.setenv(f"{prefix}_URL", fake.url)
         monkeypatch.setenv(f"{prefix}_TOKEN", tok)
     if "caption-fallback" not in features:
-        monkeypatch.delenv("CAPTION_FALLBACK_URL")
+        monkeypatch.delenv("CADMUS_CAPTION_FALLBACK_URL")
     s = MemSink()
     procs = processors.order([caption.CaptionSplit(), caption.CaptionPrimary(), caption.CaptionFallback(), caption.CaptionSkip()])
     worker.Runner(s, procs, {"caption": options or {}}, features, work).run_tree(tree)

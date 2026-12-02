@@ -20,7 +20,7 @@ def _accept(own: list, ip: str, port: int) -> list:
 
 
 def public_rules(uid: int, resolvers: list[str], allow: list[tuple[str, int]]) -> list[list[str]]:
-    """Public internet only. `allow` (PARSE_PROXY_ALLOW, empty in production) are (ip, port) pairs accepted *before* the rejects: a dev store,
+    """Public internet only. `allow` (CADMUS_PROXY_ALLOW, empty in production) are (ip, port) pairs accepted *before* the rejects: a dev store,
     exactly that address and port and not its whole private range."""
     own, cmds = _base(uid)
     # squid's own helper channel is UDP on loopback (v4 and v6); the container runs nothing else there, so a request for 127.x only reaches squid itself

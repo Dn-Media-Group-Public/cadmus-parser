@@ -129,15 +129,15 @@ def test_archive_limits(run, monkeypatch):
             zf.writestr(f"m{i}.txt", "x" * 100)
     monkeypatch.setattr(parse, "MAX_ARCHIVE_MEMBERS", 4)
     s = run({"many.zip": many.getvalue()})
-    assert s.notes == ["archive not unpacked: 5 members > MAX_ARCHIVE_MEMBERS"] and not any("many.zip.d" in p for p in s.files)
+    assert s.notes == ["archive not unpacked: 5 members > CADMUS_MAX_ARCHIVE_MEMBERS"] and not any("many.zip.d" in p for p in s.files)
     monkeypatch.setattr(parse, "MAX_ARCHIVE_MEMBERS", 50_000)
     monkeypatch.setattr(parse, "MAX_ARCHIVE_BYTES", 250)
     s = run({"many.zip": many.getvalue()})
-    assert "MAX_ARCHIVE_BYTES" in s.notes[0]
+    assert "CADMUS_MAX_ARCHIVE_BYTES" in s.notes[0]
     assert sum(p.startswith("original/many.zip.d") for p in s.files) == 2  # written before the abort
     monkeypatch.setattr(parse, "MAX_PARSE_BYTES_FILES", 10)  # stored (no cap) but not parsed
     s = run({"big.html": (b"<p>" + b"x" * 50 + b"</p>", "text/html")})
-    assert s.notes == ["big.html not parsed (57 bytes > MAX_PARSE_BYTES_FILES)"] and not s.files
+    assert s.notes == ["big.html not parsed (57 bytes > CADMUS_MAX_PARSE_BYTES_FILES)"] and not s.files
 
 
 def test_binary_formats(run):
@@ -168,12 +168,12 @@ def test_apk_is_not_parsed(run):
 
 
 def test_max_bytes_resolution(monkeypatch):
-    for k in ("MAX_PARSE_BYTES", "MAX_PARSE_BYTES_X"):
+    for k in ("CADMUS_MAX_PARSE_BYTES", "CADMUS_MAX_PARSE_BYTES_X"):
         monkeypatch.delenv(k, raising=False)
     assert parse._max_bytes("X", 7) == 7
-    monkeypatch.setenv("MAX_PARSE_BYTES", "5")
+    monkeypatch.setenv("CADMUS_MAX_PARSE_BYTES", "5")
     assert parse._max_bytes("X", 7) == 5
-    monkeypatch.setenv("MAX_PARSE_BYTES_X", "3")
+    monkeypatch.setenv("CADMUS_MAX_PARSE_BYTES_X", "3")
     assert parse._max_bytes("X", 7) == 3
-    monkeypatch.setenv("MAX_PARSE_BYTES_X", "")  # empty = unset
+    monkeypatch.setenv("CADMUS_MAX_PARSE_BYTES_X", "")  # empty = unset
     assert parse._max_bytes("X", 7) == 5

@@ -21,8 +21,8 @@ from concurrent.futures import ThreadPoolExecutor  # noqa: E402
 from cadmus_parser_server import processors  # noqa: E402
 
 MAX_DEPTH = 8
-MAX_SYNTHETIC_MEMBERS = int(os.environ.get("MAX_SYNTHETIC_MEMBERS") or 10000)
-MEMBER_WORKERS = int(os.environ.get("PARSE_MEMBER_WORKERS") or 4)
+MAX_SYNTHETIC_MEMBERS = int(os.environ.get("CADMUS_MAX_SYNTHETIC_MEMBERS") or 10000)
+MEMBER_WORKERS = int(os.environ.get("CADMUS_PARSE_MEMBER_WORKERS") or 4)
 LINE_MAX = 4096  # PIPE_BUF: one write per record is atomic
 
 

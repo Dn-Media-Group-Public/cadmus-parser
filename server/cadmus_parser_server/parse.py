@@ -14,13 +14,13 @@ from cadmus_parser_server.filetype import detect
 
 
 def _max_bytes(family: str, default: int) -> int:
-    """Parse size cap of a processor family (0 = none): MAX_PARSE_BYTES_<FAMILY>, else MAX_PARSE_BYTES, else `default`. Read at import."""
-    return int(os.environ.get(f"MAX_PARSE_BYTES_{family}") or os.environ.get("MAX_PARSE_BYTES") or default)
+    """Parse size cap of a processor family (0 = none): CADMUS_MAX_PARSE_BYTES_<FAMILY>, else CADMUS_MAX_PARSE_BYTES, else `default`. Read at import."""
+    return int(os.environ.get(f"CADMUS_MAX_PARSE_BYTES_{family}") or os.environ.get("CADMUS_MAX_PARSE_BYTES") or default)
 
 
 MAX_PARSE_BYTES_FILES = _max_bytes("FILES", 50 * 1024 * 1024)  # stored files have no cap; parsing does
-MAX_ARCHIVE_BYTES = int(os.environ.get("MAX_ARCHIVE_BYTES") or os.environ.get("MAX_ZIP_BYTES") or 4 * 1024**3)  # uncompressed, per archive
-MAX_ARCHIVE_MEMBERS = int(os.environ.get("MAX_ARCHIVE_MEMBERS") or os.environ.get("MAX_ZIP_MEMBERS") or 50_000)
+MAX_ARCHIVE_BYTES = int(os.environ.get("CADMUS_MAX_ARCHIVE_BYTES") or 4 * 1024**3)  # uncompressed, per archive
+MAX_ARCHIVE_MEMBERS = int(os.environ.get("CADMUS_MAX_ARCHIVE_MEMBERS") or 50_000)
 
 
 def _terse(sink, name: str, md: str) -> None:
@@ -66,12 +66,12 @@ class Metadata:
         if meta:
             text, truncated = metadata.dump_yaml(meta)
             if truncated:
-                sink.note(f"{path}: metadata truncated (> METADATA_MAX_BYTES)")
+                sink.note(f"{path}: metadata truncated (> CADMUS_METADATA_MAX_BYTES)")
             sink.put_bytes(f"metadata/{path}.yaml", text.encode(), "application/yaml")
 
 
 class SizeCap:
-    """A file over MAX_PARSE_BYTES_FILES, or media over its MAX_PARSE_BYTES_{IMAGE,VIDEO,SOUND}, is stored and gets metadata only; the content processors do not accept it."""
+    """A file over CADMUS_MAX_PARSE_BYTES_FILES, or media over its CADMUS_MAX_PARSE_BYTES_{IMAGE,VIDEO,SOUND}, is stored and gets metadata only; the content processors do not accept it."""
     name, top_dirs, before, after = "sizecap", (), ("archives", "markdown", "binary", "html", "apk", "documents"), ("metadata",)
 
     def accepts(self, file) -> bool:
@@ -83,7 +83,7 @@ class SizeCap:
         if var := media_decode.over_cap(file):
             sink.note(f"{file.rel} not decoded ({file.size} bytes > {var})")
         if not _small(file):
-            sink.note(f"{file.rel} not parsed ({file.size} bytes > MAX_PARSE_BYTES_FILES)")
+            sink.note(f"{file.rel} not parsed ({file.size} bytes > CADMUS_MAX_PARSE_BYTES_FILES)")
 
 
 class Archives:
