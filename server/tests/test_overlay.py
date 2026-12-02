@@ -69,6 +69,9 @@ def test_cli_reads_the_environment_and_prints_yaml_readable_json(capsys, monkeyp
     overlay.main()
     doc = yaml.safe_load(capsys.readouterr().out)
     assert doc == json.loads(json.dumps(doc)) and "ocr-sidecar" in doc["services"]
+    monkeypatch.setattr("os.environ", {**BASE, "CADMUS_OCR_PROFILES": json.dumps({"a": {"base_url": "http://u", "model": "m", "api_key": "k$1"}})})
+    overlay.main()
+    assert "k$$1" in capsys.readouterr().out  # a literal $ survives `docker stack deploy`'s interpolation
     monkeypatch.setattr("sys.argv", ["overlay", "--ocr"])
     with pytest.raises(SystemExit):
         overlay.main()

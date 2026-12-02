@@ -6,7 +6,7 @@ It adds: a sidecar (with its image, network and generated tables) for every feat
 
 Sidecar tokens are derived, not configured: HMAC-SHA256(CADMUS_WRAPPER_TOKEN, "<feature>:<profile>"), put into the sidecar's profile table and into the
 parser's generated CADMUS_<F>_TABLE. The output therefore contains secrets: create the file with restrictive permissions, never commit or log it.
-The output is JSON, which is YAML."""
+The output is JSON, which is YAML, with every `$` doubled (`docker stack deploy` interpolates `$` in every file)."""
 
 import hashlib
 import hmac
@@ -68,7 +68,7 @@ def overlay(environ: Mapping[str, str]) -> dict:
 def main() -> None:
     if len(sys.argv) > 1:
         raise SystemExit("takes no arguments: configure with CADMUS_* environment variables (config.env.example)")
-    print(json.dumps(overlay(os.environ), indent=2))
+    print(json.dumps(overlay(os.environ), indent=2).replace("$", "$$"))  # `docker stack deploy` interpolates $ in every file: $$ is a literal $
 
 
 if __name__ == "__main__":
