@@ -1,6 +1,6 @@
 # Plan: extract and caption the images of PDF pages
 
-**Status: DRAFT, all design decisions agreed in discussion; ready for review.** Supersedes the earlier draft `page-caption.md` (captioning only).
+**Status: IMPLEMENTED.** Supersedes the earlier draft `page-caption.md` (captioning only).
 
 ## Problem / Goal
 

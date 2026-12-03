@@ -20,7 +20,7 @@ def png() -> bytes:
 def fake_tess(monkeypatch, words, conf):
     pt = pytest.importorskip("pytesseract")
     d = {"text": words, "conf": [conf] * len(words), "block_num": [1] * len(words), "par_num": [1] * len(words),
-         "line_num": [1] * len(words)}
+         "line_num": [1] * len(words), "width": [10] * len(words), "height": [5] * len(words)}
     monkeypatch.setattr(pt, "image_to_data", lambda *a, **k: d)
 
 

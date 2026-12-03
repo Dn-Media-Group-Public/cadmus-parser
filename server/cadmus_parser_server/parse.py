@@ -186,7 +186,7 @@ class Html:
 
 class Documents:
     """Everything else (office, PDF, images, text ...): markitdown, with OCR for images and scanned PDF pages; the fallback, after every other handler."""
-    name, top_dirs, after = "documents", ("parsed", "terse", "figures"), ("sizecap", "archives", "markdown", "binary", "apk", "html")
+    name, top_dirs, after = "documents", ("parsed", "terse", "figures", "images"), ("sizecap", "archives", "markdown", "binary", "apk", "html")
 
     def accepts(self, file) -> bool:
         return _small(file)

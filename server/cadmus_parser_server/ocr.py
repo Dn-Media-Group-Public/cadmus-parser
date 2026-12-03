@@ -54,18 +54,19 @@ def resolve_langs(requested, note=lambda s: None) -> tuple[str, list]:
     return ("+".join(dict.fromkeys(packs)) or LANGS), (tags if packs else [])
 
 
-def _tesseract(img, lang: str | None = None) -> tuple[str, float]:
-    """(text, mean word confidence) of a PIL image."""
+def _tesseract(img, lang: str | None = None) -> tuple[str, float, float]:
+    """(text, mean word confidence, word coverage) of a PIL image; coverage = the summed word-box areas / the image area."""
     import pytesseract
 
     d = pytesseract.image_to_data(img, lang=lang or LANGS, output_type=pytesseract.Output.DICT, timeout=TESSERACT_TIMEOUT)
     lines: dict = {}
-    confs = []
+    confs, area = [], 0
     for i, w in enumerate(d["text"]):
         if w.strip() and float(d["conf"][i]) >= 0:
+            area += int(d["width"][i]) * int(d["height"][i])
             lines.setdefault((d["block_num"][i], d["par_num"][i], d["line_num"][i]), []).append(w)
             confs.append(float(d["conf"][i]))
-    return "\n".join(" ".join(ws) for ws in lines.values()), (sum(confs) / len(confs) if confs else 0.0)
+    return "\n".join(" ".join(ws) for ws in lines.values()), (sum(confs) / len(confs) if confs else 0.0), area / max(1, img.width * img.height)
 
 
 def _png(img, max_side: int = 0) -> bytes:
@@ -78,13 +79,13 @@ def _png(img, max_side: int = 0) -> bytes:
     return out.getvalue()
 
 
-def tesseract_result(img, langs=None) -> tuple[str, float, str]:
-    """(text, confidence, how) of Tesseract alone. Never raises."""
+def tesseract_result(img, langs=None) -> tuple[str, float, str, float]:
+    """(text, confidence, how, word coverage) of Tesseract alone. Never raises."""
     try:
-        text, conf = _tesseract(img, langs[0] if langs else None)
-        return text, conf, f"tesseract (conf {conf:.0f})"
+        text, conf, cover = _tesseract(img, langs[0] if langs else None)
+        return text, conf, f"tesseract (conf {conf:.0f})", cover
     except Exception as e:  # noqa: BLE001  no binary, timeout, bad image
-        return "", 0.0, f"tesseract failed: {type(e).__name__}"
+        return "", 0.0, f"tesseract failed: {type(e).__name__}", 0.0
 
 
 def poor_fallback(img, text: str, conf: float, how: str, langs=None) -> tuple[str, float | None, str, str]:
@@ -104,10 +105,11 @@ def ocr_engine(img, langs=None) -> tuple[str, float | None, str, str]:
 
     if img.width * img.height > Image.MAX_IMAGE_PIXELS:
         return "", None, "skipped", "skipped: image too large"
-    return poor_fallback(img, *tesseract_result(img, langs), langs)
+    return poor_fallback(img, *tesseract_result(img, langs)[:3], langs)
 
 
-PAGE_DEFAULTS = {"min_text_chars": 200, "max_side": MAX_SIDE, "score_min": 0.3, "min_side": 64, "min_area_frac": 0.01, "max_figures": 30, "workers": 4}
+PAGE_DEFAULTS = {"min_text_chars": 200, "max_side": MAX_SIDE, "score_min": 0.3, "min_side": 64, "min_area_frac": 0.01, "max_figures": 30, "workers": 4,
+                "text_cover": 0.01, "min_object_cover": 0.9, "min_stddev": 2.0}
 
 
 def _kept_pictures(boxes: list, scale: tuple, size: tuple, o: dict) -> list:
@@ -123,20 +125,24 @@ def _kept_pictures(boxes: list, scale: tuple, size: tuple, o: dict) -> list:
     return out[:int(o["max_figures"])]
 
 
-def ocr_page(img, o: dict, langs, out_dir: str, prefix: str = "page-0001", want_layout: bool = False) -> dict:
+def ocr_page(img, o: dict, langs, out_dir: str, prefix: str = "page-0001", want_layout: bool = False, dominant: bool = False) -> dict:
     """Everything for one page image: Tesseract (also the gate), the layout chain when `want_layout` (the job asked for `layout`) and Tesseract found at least `min_text_chars`
-    (a photo without text is the caption's job), the text (the answering profile's markdown for a `full` one, else Tesseract's or the remote OCR's), and the figure crops
+    (a page with less is a picture, or has a little text: with `dominant`, a PDF page that is one big image, it gets a tier "A" | "B" | "C" from the text volume and word coverage,
+    and the caller makes the full-page figure for A and B; docs/plans/page-images.md), the text (the answering profile's markdown for a `full` one, else Tesseract's or the remote OCR's), and the figure crops
     (`member-NNNN.png`) and table files (`member-tNNNN.md`) in `out_dir`, cut from the full-resolution image. `prefix` names the members (`<prefix>/fig-1.png`).
-    Returns {text, how, notes, full, profile, engine, max_figure_members, figures: [{file, member, bbox, score}], tables: [{file, member, bbox}]}. Never raises for OCR or layout failures."""
+    Returns {tier, text_chars, word_cover, text, how, notes, full, profile, engine, max_figure_members, figures: [{file, member, bbox, score}], tables: [{file, member, bbox}]}. Never raises for OCR or layout failures."""
     from PIL import Image
 
     o = {**PAGE_DEFAULTS, **o}
-    r = {"text": "", "how": "", "notes": [], "full": False, "profile": None, "engine": None, "max_figure_members": None, "figures": [], "tables": [], "size": [img.width, img.height]}
+    r = {"tier": None, "text_chars": 0, "word_cover": 0.0, "text": "", "how": "", "notes": [], "full": False, "profile": None, "engine": None, "max_figure_members": None, "figures": [], "tables": [], "size": [img.width, img.height]}
     if img.width * img.height > Image.MAX_IMAGE_PIXELS:
         return {**r, "how": "skipped: image too large"}
-    text, conf, how = tesseract_result(img, langs)
+    text, conf, how, cover = tesseract_result(img, langs)
+    r["text_chars"], r["word_cover"] = len(text.strip()), cover
+    if dominant:
+        r["tier"] = "C" if r["text_chars"] >= int(o["min_text_chars"]) else "A" if cover <= float(o["text_cover"]) else "B"
     ans = None
-    if want_layout and layout.enabled() and len(text.strip()) >= int(o["min_text_chars"]):
+    if want_layout and layout.enabled() and r["text_chars"] >= int(o["min_text_chars"]):  # tier A and B never reach layout
         ans, r["profile"], notes = layout.detect(_png(img, int(o["max_side"])), langs[1] if langs else [])
         r["notes"] += notes
     if ans is None:

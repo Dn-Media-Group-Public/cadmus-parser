@@ -26,7 +26,7 @@ def png_bytes(w=400, h=300, colour="white") -> bytes:
 
 @pytest.fixture(autouse=True)
 def fake_tesseract(monkeypatch):
-    monkeypatch.setattr(ocr, "_tesseract", lambda img, lang=None: (TEXT, 95.0))
+    monkeypatch.setattr(ocr, "_tesseract", lambda img, lang=None: (TEXT, 95.0, 0.3))
     monkeypatch.delenv("CADMUS_OCR_URL", raising=False)
     monkeypatch.delenv("CADMUS_LAYOUT_CHAIN", raising=False)
 
@@ -107,11 +107,11 @@ def test_crops_are_cut_at_full_resolution_and_filtered(monkeypatch, tmp_path):
 
 
 def test_gate_text_needed_and_layout_must_be_asked(monkeypatch, tmp_path):
-    monkeypatch.setattr(ocr, "_tesseract", lambda img, lang=None: ("a photo", 30.0))
+    monkeypatch.setattr(ocr, "_tesseract", lambda img, lang=None: ("a photo", 30.0, 0.0))
     monkeypatch.setattr(layout, "call", lambda *a: pytest.fail("a page with (almost) no text is the caption's job"))
     chain(monkeypatch, "cheap")
     assert ocr.ocr_page(Image.new("RGB", (800, 600)), {}, None, str(tmp_path))["figures"] == []
-    monkeypatch.setattr(ocr, "_tesseract", lambda img, lang=None: (TEXT, 95.0))
+    monkeypatch.setattr(ocr, "_tesseract", lambda img, lang=None: (TEXT, 95.0, 0.3))
     r = ocr.ocr_page(Image.new("RGB", (800, 600)), {}, None, str(tmp_path), want_layout=False)  # `layout` not asked
     assert r["figures"] == [] and r["profile"] is None
 
@@ -119,7 +119,7 @@ def test_gate_text_needed_and_layout_must_be_asked(monkeypatch, tmp_path):
 def test_full_profile_replaces_ocr_text_and_makes_a_table_member(monkeypatch, tmp_path):
     monkeypatch.setenv("CADMUS_OCR_URL", "http://ocr")
     monkeypatch.setenv("CADMUS_OCR_TOKEN", "t")
-    monkeypatch.setattr(ocr, "_tesseract", lambda img, lang=None: (TEXT, 10.0))  # poor: the remote OCR would run
+    monkeypatch.setattr(ocr, "_tesseract", lambda img, lang=None: (TEXT, 10.0, 0.3))  # poor: the remote OCR would run
     monkeypatch.setattr(ocr, "remote_ocr", lambda *a, **k: pytest.fail("a full profile did the OCR"))
     boxes = [{**pic(0, 0, 400, 30, 1.0, "title"), "markdown": "# Heading"}, pic(40, 40, 240, 200), {**pic(0, 210, 400, 290, 1.0, "table"), "markdown": "| a |\n|---|\n| 1 |"},
              {**pic(0, 295, 400, 300, 1.0, "text"), "markdown": "Closing."}]
@@ -242,3 +242,100 @@ def test_image_is_page_one_and_a_crop_does_not_go_through_layout_again(monkeypat
     assert len(calls) == 1  # the crop was recursed as `page-0001/fig-1.png` and media-markdown skipped layout for it
     assert "figures/p.png/figures.json" in s.files and "original/p.png.d/page-0001/fig-1.png" in s.files
     shutil.rmtree(d, ignore_errors=True)
+
+
+# ---- images of PDF pages (docs/plans/page-images.md) ------------------------------------------------------------------
+
+def image_pdf(images, text="", size=(200, 100)) -> bytes:
+    """One page; `images` [(PIL image, (x0, y0, x1, y1) in points, y up)]."""
+    pdfium = pytest.importorskip("pypdfium2")
+    pdf = pdfium.PdfDocument.new()
+    pg = pdf.new_page(*size)
+    for img, (x0, y0, x1, y1) in images:
+        obj = pdfium.PdfImage.new(pdf)
+        obj.set_bitmap(pdfium.PdfBitmap.from_pil(img.convert("RGBA")))
+        obj.set_matrix(pdfium.PdfMatrix().scale(x1 - x0, y1 - y0).translate(x0, y0))
+        pg.insert_obj(obj)
+    pg.gen_content()
+    b = io.BytesIO()
+    pdf.save(b)
+    return b.getvalue()
+
+
+def noisy(w=60, h=40, seed=1):
+    import random
+    r = random.Random(seed)
+    img = Image.new("RGB", (w, h))
+    img.putdata([(r.randrange(256),) * 3 for _ in range(w * h)])
+    return img
+
+
+def pdf_run(monkeypatch, pdf, text="", tess=("", 0.0, 0.0), **kw):
+    pdfium = pytest.importorskip("pypdfium2")
+    monkeypatch.setattr(pdfium.PdfTextPage, "get_text_range", lambda self, *a, **k: text)
+    from cadmus_parser_server import extract
+    monkeypatch.setattr(extract, "file_to_markdown", lambda *a: "md")
+    monkeypatch.setattr(ocr, "_tesseract", lambda img, lang=None: tess)
+    return run_tree({"d.pdf": pdf}, **kw)
+
+
+def pages_json(s):
+    return json.loads(s.files["images/d.pdf/pages.json"])
+
+
+def test_scan_without_text_is_a_full_page_figure_from_the_object(monkeypatch):
+    s = pdf_run(monkeypatch, image_pdf([(noisy(80, 40), (0, 0, 200, 100))]))
+    assert Image.open(io.BytesIO(s.files["original/d.pdf.d/page-0001/fig-1.png"])).size == (80, 40)  # native resolution, not the render
+    (p,) = pages_json(s)
+    assert p["tier"] == "A" and p["candidates"] == [{"kind": "page", "member": "page-0001/fig-1.png", "skipped": None}]
+    (f,) = json.loads(s.files["figures/d.pdf/figures.json"])
+    assert f["label"] == "picture" and f["bbox"][:2] == [0, 0]
+
+
+def test_scan_with_a_caption_is_tier_b_and_text_rich_is_c_without_figure(monkeypatch):
+    s = pdf_run(monkeypatch, image_pdf([(noisy(), (0, 0, 200, 100))]), tess=("A caption", 90.0, 0.05))
+    assert pages_json(s)[0]["tier"] == "B" and "A caption" in s.files["parsed/d.pdf.md"].decode() and "original/d.pdf.d/page-0001/fig-1.png" in s.files
+    s = pdf_run(monkeypatch, image_pdf([(noisy(), (0, 0, 200, 100))]), tess=(TEXT, 95.0, 0.3))
+    assert pages_json(s)[0]["tier"] == "C" and not any(k.startswith("original/d.pdf.d/") for k in s.files)
+
+
+def test_ocr_scan_appends_to_the_text_layer(monkeypatch):
+    s = pdf_run(monkeypatch, image_pdf([(noisy(), (0, 0, 200, 100))]), text="layer text of the page, long enough", tess=("our ocr", 90.0, 0.05))
+    md = s.files["parsed/d.pdf.md"].decode()
+    assert md.index("layer text") < md.index("our ocr")
+
+
+def test_tiles_are_one_render_figure(monkeypatch):
+    s = pdf_run(monkeypatch, image_pdf([(noisy(40, 40, 1), (0, 0, 100, 100)), (noisy(40, 40, 2), (100, 0, 200, 100))]))
+    assert [k for k in s.files if k.startswith("original/d.pdf.d/")] == ["original/d.pdf.d/page-0001/fig-1.png"]  # no per-tile members
+    assert pages_json(s)[0]["candidates"][0]["kind"] == "page"
+
+
+def test_born_digital_small_images_are_extracted_filtered_and_deduped(monkeypatch):
+    big = [(noisy(50, 30, 1), (10, 10, 60, 40)), (noisy(50, 30, 2), (70, 10, 120, 40)), (noisy(50, 30, 1), (130, 10, 180, 40)),  # the third repeats the first
+           (Image.new("RGB", (50, 30), "white"), (10, 50, 60, 80)),  # blank
+           (noisy(4, 4, 3), (190, 90, 192, 92))]  # tiny
+    s = pdf_run(monkeypatch, image_pdf(big), text="A text layer long enough to count.")
+    assert s.files["parsed/d.pdf.md"] == b"md"  # markitdown stands: nothing was OCRed
+    assert sorted(k for k in s.files if k.startswith("original/d.pdf.d/")) == ["original/d.pdf.d/page-0001/fig-1.png", "original/d.pdf.d/page-0001/fig-2.png"]
+    assert sorted(c["skipped"] or "" for c in pages_json(s)[0]["candidates"]) == ["", "", "blank", "duplicate", "small"]
+    assert pages_json(s)[0]["tier"] is None
+
+
+def test_no_images_writes_nothing_and_the_cap_stops_with_a_note(monkeypatch):
+    s = pdf_run(monkeypatch, make_pdf(1), text="A text layer long enough to count.")
+    assert s.files["parsed/d.pdf.md"] == b"md" and "images/d.pdf/pages.json" not in s.files
+    imgs = [(noisy(50, 30, i), (10 + 20 * i, 10, 25 + 20 * i, 40)) for i in range(1, 4)]
+    s = pdf_run(monkeypatch, image_pdf(imgs), text="A text layer long enough to count.", options={"page-ocr": {"max_figure_members": 1}})
+    assert len([k for k in s.files if k.startswith("original/d.pdf.d/")]) == 1 and any("max_figure_members 1" in n for n in s.notes)
+    assert [c["skipped"] for c in pages_json(s)[0]["candidates"]].count("cap") == 2
+
+
+def test_thresholds_change_the_outcome(monkeypatch):
+    pdf = image_pdf([(noisy(), (0, 0, 200, 100))])
+    assert pages_json(pdf_run(monkeypatch, pdf, tess=("x", 90.0, 0.05), options={"page-ocr": {"text_cover": 0.1}}))[0]["tier"] == "A"
+    assert pages_json(pdf_run(monkeypatch, pdf, tess=("x", 90.0, 0.05), options={"page-ocr": {"min_text_chars": 1}}))[0]["tier"] == "C"
+    s = pdf_run(monkeypatch, pdf, options={"page-ocr": {"min_stddev": 999}})
+    assert pages_json(s)[0]["candidates"][0]["skipped"] == "blank"
+    s = pdf_run(monkeypatch, pdf, text="A text layer long enough to count.", options={"page-ocr": {"min_object_cover": 1.5}})  # not dominant: extracted as an object
+    assert pages_json(s)[0]["candidates"][0]["kind"] == "object"

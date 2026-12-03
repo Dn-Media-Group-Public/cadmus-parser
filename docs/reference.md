@@ -267,7 +267,7 @@ See also: [Plan: media-markdown](implemented-plans/media-markdown.md), [Plan: Fi
 
 `features: {"layout": ["cheap", "docling"]}` (a chain; the first profile whose answer is *reliable* stands, the last one's stands whatever it is) finds the pictures on **scanned pages**
 (a scanned PDF page, or an image file as page 1) and keeps each as an image member that goes through the normal image chain (thumbnail, metadata, `caption`, OCR). Layout runs on a page only
-when Tesseract found at least `min_text_chars` (200) characters on it: a photo without text is the caption's job, and the embedded images of a page with a text layer are left alone. With no
+when Tesseract found at least `min_text_chars` (200) characters on it: the images of PDF pages are handled separately (below). With no
 `layout` feature (or no profile configured) nothing changes. A page goes to the next profile when a profile returned no region at all, or its confidence is below the profile's `escalate_below`
 (the page-level `score` of the engine, else the mean of its boxes; defaults `yolo-onnx` 0.5, `docling-serve` 0.5, `openai-vlm` none), or on any error or 502; a 503 is waited out. The operator
 decides which profiles exist, the default chain and the allowed set (`LAYOUT_*` above); the job picks its chain among them (`["docling"]` = Docling required, no silent fallback).
@@ -276,11 +276,20 @@ Options, `options["page-ocr"]`: `min_text_chars` (200), `max_side` (2000, the pa
 `min_area_frac` (0.01 of the page), `max_figures` (30 per page), `max_figure_members` (per file; tightens the answering profile's own cap: `yolo-onnx` 2000, `docling-serve` 1000, `openai-vlm` 200),
 `workers` (4). Languages, `options["ocr"]["langs"]`: [OCR languages](parser-image.md#ocr-languages).
 
-Output: the crops are members of the real file, `doc.pdf.d/page-0003/fig-1.png` (`page-0001/…` for an image), in page order; no page image is ever an output; `members` keeps each crop as
+Output: the crops are members of the real file, `doc.pdf.d/page-0003/fig-1.png` (`page-0001/…` for an image), in page order; `members` keeps each crop as
 `original/<rel>`. `figures/<file.rel>/figures.json` (when anything was found): `[{"page", "label": "picture|table", "member" (null when not extracted), "bbox" [x0, y0, x1, y1] in pixels of the
 full-resolution page, "page_size", "score", "profile", "engine"}]`. Notes name the profile that answered and any escalation (`d.pdf: page 3: layout docling (escalated from cheap)`). A failure never fails
 the parse: the page keeps its OCR text and a note says why. Past the cap the remaining figures are not extracted and a note says so. A `docling-serve` profile with `mode: full` also gives the page text
 (reading order, headings, tables as Markdown, `![](page-0003/fig-1.png)` links) which **replaces** that page's Tesseract/`ocr` text, and tables as `page-0003/table-1.md` members; other profiles never change the page text.
+
+**Images of PDF pages.** Per page: (1) a text layer's pdfium text is always the page text. (2) When the union of the page's image objects covers at least `min_object_cover` (0.9) of it, the page is a
+scan: it is OCRed (also with a text layer; the OCR text is appended to the layer text, not de-duplicated) and one Tesseract pass puts it in a tier: **C** text >= `min_text_chars` (layout crops as above),
+**A** less text and word coverage <= `text_cover` (0.01), **B** less text and more coverage; A and B never run layout and give one **full-page figure** `page-NNNN/fig-1.png` (the embedded object at native
+resolution when one covers >= 0.9, else the render). (3) Every embedded image object of a non-scan page is extracted on its own at native resolution, text layer or not. All of them are figure members
+(`label: "picture"`), captioned by the normal image chain when `caption` is on. Filtered out, with a note: area below `min_area_frac`, blank (pixel stddev below `min_stddev`, 2), a repeat within the file.
+`max_figures` and `max_figure_members` apply. New `options["page-ocr"]`: `text_cover`, `min_object_cover`, `min_stddev`. `images/<file.rel>/pages.json`: `[{"page", "coverage", "tier", "text_chars",
+"word_cover", "candidates": [{"kind": "page|object", "member", "skipped": null|"small"|"blank"|"duplicate"|"extract-failed"|"cap"}]}]`.
+See also: [Plan: Page images](implemented-plans/page-images.md)
 
 The `layout-sidecar` profile table (`CADMUS_LAYOUT_PROFILES`): `{name: {engine: yolo-onnx|docling-serve|openai-vlm, escalate_below?, max_figure_members?, ...}}` with `yolo-onnx`: `model_path` (a file in the image: weights are baked in at build time), `score_min?`, `input_size?`,
 `classes?`, `label_map?`; `docling-serve`: `base_url` (directly, or a LiteLLM pass-through route), `auth`, `mode: layout|full`, `lang_map?`; `openai-vlm`: `base_url`, `model`, `auth`, `prompt?`, `format: json|doctags`.
