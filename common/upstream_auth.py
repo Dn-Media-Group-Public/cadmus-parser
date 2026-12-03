@@ -84,9 +84,12 @@ async def headers(p: dict, c: httpx.AsyncClient) -> dict:
 
 
 async def post(c: httpx.AsyncClient, p: dict, url: str, **kw) -> httpx.Response:
-    """`c.post` with the profile's credentials; for `oauth2`, a 401/403 drops the cached token and retries once."""
-    r = await c.post(url, headers=await headers(p, c), **kw)
+    """`c.post` with the profile's credentials (`headers=` is added to them); for `oauth2`, a 401/403 drops the cached token and retries once,
+    unless the body is a stream (`content=`): that is consumed, so the next call gets the fresh token instead."""
+    extra = kw.pop("headers", {})
+    r = await c.post(url, headers={**await headers(p, c), **extra}, **kw)
     if p.get("auth") == "oauth2" and r.status_code in (401, 403):
         _cache.pop(_key(p), None)
-        r = await c.post(url, headers=await headers(p, c), **kw)
+        if "content" not in kw:
+            r = await c.post(url, headers={**await headers(p, c), **extra}, **kw)
     return r

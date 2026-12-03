@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from cadmus_parser_server import asr, processors, worker
+from cadmus_parser_server import asr, processors, worker, sidecar_call
 from conftest import MemSink
 
 
@@ -104,7 +104,7 @@ def run_job(monkeypatch, fake, features, options=None, duration=700):
     open(f"{dec}/audio.opus", "wb").write(b"OPUS")
     json.dump({"duration": duration}, open(f"{dec}/decode.json", "w"))
     monkeypatch.setattr(asr.subprocess, "run", lambda cmd, **k: shutil.copyfile(cmd[cmd.index("-i") + 1], cmd[-1]))  # the cut: a copy (no ffmpeg needed)
-    monkeypatch.setattr(asr, "BUSY_WAIT", 0)
+    monkeypatch.setattr(sidecar_call, "BUSY_WAIT", 0)
     for prefix, tok in (("CADMUS_ASR", "t1"), ("CADMUS_ASR_FALLBACK", "t2")):
         monkeypatch.setenv(f"{prefix}_URL", fake.url)
         monkeypatch.setenv(f"{prefix}_TOKEN", tok)

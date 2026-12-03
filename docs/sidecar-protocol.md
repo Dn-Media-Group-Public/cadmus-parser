@@ -44,11 +44,16 @@ See also: [Plan: sidecar usage reporting](implemented-plans/03-sidecar-usage-rep
 ## Errors and limits
 
 Standard HTTP status codes with their standard meanings; the protocol defines none of its own (`401` bad token, `413` too big, `415` type not accepted, `502`
-upstream failed, `503` busy ...). An error response has a JSON body with `error` (a string) and optionally `traceback` (a string). Whether a traceback is sent, and
+upstream failed, `503` busy, retry later ...). An error response has a JSON body with `error` (a string) and optionally `traceback` (a string). Whether a traceback is sent, and
 what it contains, is the sidecar's own decision: it knows what could leak.
 
 Each sidecar defines its own size cap, concurrency and timeouts; there are no protocol-wide numbers. It **must** enforce some request-size limit and answer `413`
-when it is exceeded, answer `503` when it is busy, and serve `GET /health`.
+when it is exceeded, and serve `GET /health`.
+
+`503` means "busy, retry later": the sidecar's upstream model is rate limiting (429) or overloaded (503), or a sidecar with local compute (layout) is at its concurrency limit.
+It may carry `Retry-After: <seconds>`. The client waits and retries (a busy answer is not an attempt); see `CADMUS_PARSER_MAX_RETRY_TIME`. A sidecar with no local compute (ocr,
+asr, caption) has **no** concurrency limit: it streams the request body to the upstream (memory per request is about one chunk) and forwards the upstream's busy as `503`; a busy call
+records no usage row. 502/504 from the upstream stay `502`. See also: [Plan: Thin sidecars](implemented-plans/thin-sidecars.md)
 
 ## Upstream auth
 

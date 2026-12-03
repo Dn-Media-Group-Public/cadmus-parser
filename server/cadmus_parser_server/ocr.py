@@ -6,9 +6,9 @@ no remote code path. A failure (sidecar down, timeout, token or endpoint error) 
 import io
 import os
 import re
-import urllib.request
+import urllib.error
 
-from cadmus_parser_server import layout
+from cadmus_parser_server import layout, sidecar_call
 
 TIMEOUT = int(os.environ.get("CADMUS_OCR_TIMEOUT") or 120)
 LANGS = os.environ.get("CADMUS_OCR_LANGS") or "nor+eng"  # the Tesseract packs installed in the image (native names): what a job may select from
@@ -28,10 +28,8 @@ def enabled() -> bool:
 
 def remote_ocr(image: bytes, content_type: str = "image/png", tags: list | None = None) -> str:
     """Transcript of a PNG/JPEG (already downscaled) from the profile this job was given. Raises on any failure."""
-    req = urllib.request.Request(os.environ["CADMUS_OCR_URL"].rstrip("/") + "/process", data=image, method="POST",
-                                 headers={"Authorization": f"Bearer {os.environ['CADMUS_OCR_TOKEN']}", "Content-Type": content_type, **({"X-Language": ",".join(tags)} if tags else {})})
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:  # a proxy variable in the environment would not be honoured here: there is none
-        return r.read().decode("utf-8", "replace")  # the sidecar protocol: the transcript is the text/plain response body
+    headers = {"Authorization": f"Bearer {os.environ['CADMUS_OCR_TOKEN']}", "Content-Type": content_type, **({"X-Language": ",".join(tags)} if tags else {})}
+    return sidecar_call.post(os.environ["CADMUS_OCR_URL"].rstrip("/") + "/process", image, headers, TIMEOUT, "ocr").decode("utf-8", "replace")  # the transcript is the text/plain body
 
 
 # BCP 47 tag -> Tesseract pack; a tag is tried whole (`zh-Hans`), then by its primary subtag (`nb-NO` -> `nb`)
@@ -96,7 +94,7 @@ def poor_fallback(img, text: str, conf: float, how: str, langs=None) -> tuple[st
     try:
         return remote_ocr(_png(img), tags=langs[1] if langs else None), None, "remote", "remote"
     except Exception as e:  # noqa: BLE001
-        return text, conf, "tesseract", f"{how}, remote failed: {type(e).__name__}"
+        return text, conf, "tesseract", f"{how}, remote failed: {type(e).__name__}{f' {e.code}' if isinstance(e, urllib.error.HTTPError) else ''}"
 
 
 def ocr_engine(img, langs=None) -> tuple[str, float | None, str, str]:

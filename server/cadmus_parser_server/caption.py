@@ -8,18 +8,14 @@ import io
 import json
 import os
 import re
-import time
-import urllib.error
-import urllib.request
 import uuid
 
-from cadmus_parser_server import modelcheck
+from cadmus_parser_server import modelcheck, sidecar_call
 from cadmus_parser_server.asr import HANDLERS
 
 DEFAULTS = {"max_side": 1536, "window_frames": 20, "workers": 4}
 MAX_FRAMES = 20  # the sidecar's limit
 TIMEOUT = int(os.environ.get("CADMUS_CAPTION_TIMEOUT") or 120)
-BUSY_RETRIES, BUSY_WAIT = 5, float(os.environ.get("CADMUS_CAPTION_BUSY_WAIT") or 3)  # 503 = the sidecar is full: wait, not an attempt
 UNIT_NAME = re.compile(r"^window-\d{4,}\.json$")
 
 
@@ -57,7 +53,7 @@ def multipart(parts: list) -> tuple[bytes, str]:
 # ---- the sidecar call ---------------------------------------------------------------------------------------------
 
 def call(prefix: str, unit: dict, max_side: int) -> dict:
-    """One POST /process to the sidecar of `<prefix>_URL`. Raises on any failure; waits (not an attempt) while the sidecar answers 503."""
+    """One POST /process to the sidecar of `<prefix>_URL`. Raises on any failure; waits (not an attempt) while it answers 503 (sidecar_call)."""
     jpegs = [scaled_jpeg(p, max_side) for p in unit["paths"]]
     headers = {"Authorization": f"Bearer {os.environ[prefix + '_TOKEN']}"}
     if unit["kind"] == "image":
@@ -65,16 +61,7 @@ def call(prefix: str, unit: dict, max_side: int) -> dict:
     else:
         body, headers["Content-Type"] = multipart(jpegs)
         headers["X-Frame-Times"] = ",".join(f"{t:.2f}" for t in unit["times"])
-    for i in range(BUSY_RETRIES + 1):
-        req = urllib.request.Request(os.environ[prefix + "_URL"].rstrip("/") + "/process", data=body, method="POST", headers=headers)
-        try:
-            with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-                return json.loads(r.read())
-        except urllib.error.HTTPError as e:
-            if e.code != 503 or i == BUSY_RETRIES:
-                raise
-            time.sleep(BUSY_WAIT * (i + 1))
-    raise RuntimeError("unreachable")
+    return json.loads(sidecar_call.post(os.environ[prefix + "_URL"].rstrip("/") + "/process", body, headers, TIMEOUT, "caption"))
 
 
 def _unit_of(file) -> dict | None:

@@ -13,3 +13,4 @@
 - [media-markdown](media-markdown.md) — `media-markdown` processor: one time-interleaved `parsed/*.md` for images, video and audio
 - [figure-extraction](figure-extraction.md) — `layout` feature (chains of profiles), `layout-sidecar` (yolo-onnx, docling-serve, openai-vlm), `page-ocr` and page units; figures of scanned pages as image members, `figures.json`, full-page Docling profiles, per-job OCR languages
 - [env-only-config](env-only-config.md) — one `CADMUS_*` env var set for the overlay CLI (no arguments) and runtime; sidecars from `CADMUS_<F>_PROFILES`, derived tokens, generated parser tables, `config.env.example` (breaking rename, see [CHANGES](../CHANGES.md))
+- [thin-sidecars](thin-sidecars.md) — no concurrency cap in the ocr/asr/caption sidecars, streamed bodies, upstream busy forwarded as 503, the parser waits (jittered, optional `CADMUS_PARSER_MAX_RETRY_TIME`/`_MAX_RETRIES` fail the job `rate limited`), `index.json` `failed`

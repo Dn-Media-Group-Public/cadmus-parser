@@ -1,5 +1,15 @@
 # Changes and migration
 
+## Thin sidecars
+
+See also: [Plan: Thin sidecars](implemented-plans/thin-sidecars.md).
+
+- Removed: `CADMUS_{OCR,ASR,CAPTION}_MAX_CONCURRENT` (the layout sidecar keeps `CADMUS_LAYOUT_MAX_CONCURRENT`). A user-set one is ignored.
+- Changed: a sidecar's `503` now means "busy, retry later" (the upstream model answered 429/503), with an optional `Retry-After`; the parser waits with jittered doubling backoff (`CADMUS_<F>_BUSY_WAIT`,
+  now also `CADMUS_OCR_BUSY_WAIT`) instead of giving up after 5 tries, and OCR now waits too instead of falling back to Tesseract.
+- New: `CADMUS_PARSER_MAX_RETRY_TIME`, `CADMUS_PARSER_MAX_RETRIES` (unset = wait indefinitely; exceeded = the job fails `parser exited with 3: rate limited: ...`).
+- New: `index.json` has `failed` (files with no parse result). "not parsed (no processor)" is now a failure item.
+
 ## Env-only configuration (breaking, next major)
 
 See also: [Plan: Env-only configuration](implemented-plans/env-only-config.md). No aliases: the old names stop working.

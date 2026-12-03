@@ -59,6 +59,7 @@ See also: [Plan: sidecar usage reporting](implemented-plans/03-sidecar-usage-rep
 {"files": {"<input path>": {"size": 123, "content_type"?: "...", "meta"?: {}, "notes"?: "...",
                             "outputs": {"<output path>": {"size": 45, "content_type"?: "...", "meta"?: {}}},
                             "files": {"<member path>": {"...same shape, for archive members...": null}}}},
+ "failed": [{"file": ["<input path>", "<member path>"...], "kind": "error" | "no_processor" | "not_reached" | "rate_limited", "reason": "..."}],
  "notes"?: "<wrapper-level remarks>"}
 ```
 
@@ -68,7 +69,11 @@ See also: [Plan: sidecar usage reporting](implemented-plans/03-sidecar-usage-rep
 - `content_type`, `meta` (an object of at most 2000 bytes as JSON, passed through) and `notes` (one string per entry, several joined with newlines) are declared
   by processors: **untrusted** and size-capped.
 - Archives nest to 8 levels and `CADMUS_MAX_ARCHIVE_MEMBERS` entries; past either, a wrapper-level note says so and the job does not fail.
-- The reason a job failed is `error` in `status.json`, not in the index.
+- `failed` lists every input file (or archive member) that has **no parse result**, whatever the reason; empty when there is none. `kind`: `error` (a processor raised and no
+  processor claimed the file), `no_processor` (nothing accepted it, e.g. a stored `.bin`), `not_reached` (the job ended first: `reason` is the job's `error`; an archive's unreached
+  members are not listed, the archive is), `rate_limited` (the file whose call hit the retry limit). Degraded output (Tesseract instead of remote OCR, a salvaged ASR chunk, an
+  uncaptioned figure) is only a note, not a failure. A `done` job can have a non-empty `failed`. `reason` is untrusted and capped. See also: [Plan: Thin sidecars](implemented-plans/thin-sidecars.md)
+- The reason a job failed is `error` in `status.json`, not in the index. A job stopped by `CADMUS_PARSER_MAX_RETRY_TIME` / `_MAX_RETRIES` has `error` = `parser exited with 3: rate limited: <feature> still busy after <n> s / <k> retries`; match on the prefix.
 
 ## The worker protocol
 
@@ -125,13 +130,15 @@ See also: [Plan: Env-only configuration](implemented-plans/env-only-config.md)
 | `CADMUS_OCR_PROFILES` | ocr-sidecar (overlay builder) | JSON `{profile: {base_url, model, auth, ...}}`: the real definition of the engine; a sidecar exists when this is set. The parser's `CADMUS_OCR_TABLE` `{profile: {url, token, admin_token}}` is generated from it |
 | `CADMUS_PARSE_USAGE_MAX_CALLS` | parser, sidecars | most usage records kept per job (default 20000) |
 | `CADMUS_<F>_ADMIN_TOKEN` | sidecars | derived by the overlay (usage reporting); not set by you |
-| `CADMUS_ASR_PROFILES`, `CADMUS_ASR_MAX_BODY`, `CADMUS_ASR_MAX_CONCURRENT`, `CADMUS_ASR_TIMEOUT` | asr-sidecar | its own profile table (see ASR below), usage reporting, caps |
-| `CADMUS_CAPTION_PROFILES`, `CADMUS_CAPTION_MAX_BODY`, `CADMUS_CAPTION_MAX_CONCURRENT`, `CADMUS_CAPTION_TIMEOUT` | caption-sidecar | its own profile table (see Caption below), usage reporting, caps |
-| `CADMUS_CAPTION_TIMEOUT`, `CADMUS_CAPTION_BUSY_WAIT` | parser (forwarded) | seconds per sidecar call (default 120); seconds to wait, times the try number, on a 503 (default 3, up to 5 tries) |
-| `CADMUS_ASR_TIMEOUT`, `CADMUS_ASR_BUSY_WAIT` | parser (forwarded) | seconds per sidecar call (default 600); seconds to wait, times the try number, when the sidecar answers 503 (default 3, up to 5 tries) |
+| `CADMUS_ASR_PROFILES`, `CADMUS_ASR_MAX_BODY`, `CADMUS_ASR_TIMEOUT` | asr-sidecar | its own profile table (see ASR below), usage reporting, caps |
+| `CADMUS_CAPTION_PROFILES`, `CADMUS_CAPTION_MAX_BODY`, `CADMUS_CAPTION_TIMEOUT` | caption-sidecar | its own profile table (see Caption below), usage reporting, caps |
+| `CADMUS_CAPTION_TIMEOUT`, `CADMUS_CAPTION_BUSY_WAIT` | parser (forwarded) | seconds per sidecar call (default 120); first wait on a 503 (default 3, doubling, jittered; see `CADMUS_PARSER_MAX_RETRY_TIME`) |
+| `CADMUS_ASR_TIMEOUT`, `CADMUS_ASR_BUSY_WAIT` | parser (forwarded) | seconds per sidecar call (default 600); first wait when the sidecar answers 503 (default 3, doubling, jittered) |
+| `CADMUS_OCR_BUSY_WAIT` | parser (forwarded) | the same for the OCR sidecar (default 3) |
+| `CADMUS_PARSER_MAX_RETRY_TIME`, `CADMUS_PARSER_MAX_RETRIES` | parser (forwarded) | optional limits on waiting for a busy sidecar, per call (one page, audio file or image): seconds waited / number of 503s. Unset = wait indefinitely. Exceeded = the job **fails** with `error` starting `parser exited with 3: rate limited:`, no fallback runs. See also: [Plan: Thin sidecars](implemented-plans/thin-sidecars.md) |
 | `CADMUS_LAYOUT_DEFAULT_CHAIN`, `CADMUS_LAYOUT_ALLOWED` | parser | (the parser gets `CADMUS_LAYOUT_CHAIN` = the profiles the job named, in order, `[{name, url, token}]`) profile names: the chain used when a job asks for `layout` without naming profiles; the profiles a job may name (unset = all, a one-name list forces that profile) |
 | `CADMUS_LAYOUT_PROFILES`, `CADMUS_LAYOUT_MAX_BODY`, `CADMUS_LAYOUT_MAX_CONCURRENT`, `CADMUS_LAYOUT_TIMEOUT` | layout-sidecar | its own profile table (see Figure extraction below), usage reporting, caps |
-| `CADMUS_LAYOUT_TIMEOUT`, `CADMUS_LAYOUT_BUSY_WAIT` | parser (forwarded) | seconds per sidecar call (default 120); seconds to wait, times the try number, on a 503 (default 3, up to 5 tries) |
+| `CADMUS_LAYOUT_TIMEOUT`, `CADMUS_LAYOUT_BUSY_WAIT` | parser (forwarded) | seconds per sidecar call (default 120); first wait on a 503 (default 3, doubling, jittered) |
 | `CADMUS_OCR_LANGS`, `CADMUS_OCR_DEFAULT_LANGS` | parser (forwarded) | installed Tesseract packs; the default languages (BCP 47) a job gets when it selects none: see [OCR languages](parser-image.md#ocr-languages) |
 | `CADMUS_PARSE_POOL_SIZE` | parser | parsers per replica (default 4); a full replica answers 503 |
 | `CADMUS_PARSE_UID_BASE` | parser | first pool uid (default 20000) |
@@ -146,7 +153,7 @@ See also: [Plan: Env-only configuration](implemented-plans/env-only-config.md)
 | `CADMUS_MAX_ARCHIVE_MEMBERS` | parser | cap of nested index entries per job (default 50000), also used by the `files` processor |
 | `CADMUS_MAX_PARSE_BYTES_FILES`, `CADMUS_MAX_PARSE_BYTES_IMAGE`, `CADMUS_MAX_PARSE_BYTES_VIDEO`, `CADMUS_MAX_PARSE_BYTES_SOUND` (each falls back to `CADMUS_MAX_PARSE_BYTES`; see [per-processor size caps](implemented-plans/parse-bytes-per-processor.md)), `CADMUS_MAX_PARSE_BYTES`, `CADMUS_MAX_ARCHIVE_BYTES`, `CADMUS_METADATA_TIMEOUT`, `CADMUS_METADATA_MAX_MEM`, `CADMUS_METADATA_MAX_BYTES`, `CADMUS_OCR_TIMEOUT`, `CADMUS_OCR_LANGS`, `CADMUS_OCR_MIN_CONF`, `CADMUS_OCR_MIN_CHARS`, `CADMUS_OCR_DPI`, `CADMUS_OCR_MAX_PAGES`, `CADMUS_OCR_MAX_SIDE`, `CADMUS_OCR_TESSERACT_TIMEOUT` | parser (forwarded) | settings of the default `files` processor |
 | `CADMUS_PARSE_REPLICAS`, `CADMUS_PARSE_MEMORY` | stack file | replicas (default 1) and memory limit per replica (default 8g) |
-| `CADMUS_OCR_MAX_BODY`, `CADMUS_OCR_MAX_CONCURRENT`, `CADMUS_OCR_TIMEOUT` | ocr-sidecar | its caps (see [the protocol](sidecar-protocol.md)) |
+| `CADMUS_OCR_MAX_BODY`, `CADMUS_OCR_TIMEOUT` | ocr-sidecar | its caps (see [the protocol](sidecar-protocol.md)); the ocr, asr and caption sidecars have no concurrency limit |
 
 ## Limits: `CADMUS_PARSE_LIMITS`
 

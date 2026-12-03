@@ -42,8 +42,9 @@ A **cycle fails the job at once** with the processors involved in `status.json`.
 order**; each adds its own outputs. A processor may claim a file (`ctx.claim()`), which stops the later ones for that file. Two writes of the same output path
 in a job are refused: the later is dropped and noted on its input's entry.
 
-A file no processor accepts gets the note "not parsed (no processor)", which is not a failure. A processor that raises leaves a note on that entry and the rest
-continue. The parser is still one process per job: a crash or a limit kill ends the whole job.
+A file no processor accepts gets the note "not parsed (no processor)" and a `failed` item of kind `no_processor` in `index.json`. A processor that raises leaves a note on that entry and the rest
+continue; if no processor claims the file, it is a `failed` item of kind `error` (sink protocol records `{"in": [...], "failed": {kind, reason}}` and, per top-level input, `{"in": [...], "done": true}`).
+A `RateLimited` (a `BaseException`, from `sidecar_call.post` past the retry limit) is not caught by that: it ends the worker with exit code 3 and fails the job. See also: [Plan: Thin sidecars](implemented-plans/thin-sidecars.md) The parser is still one process per job: a crash or a limit kill ends the whole job.
 
 ## The interface
 

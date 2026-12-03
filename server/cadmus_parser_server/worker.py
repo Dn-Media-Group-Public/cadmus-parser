@@ -19,6 +19,7 @@ import threading  # noqa: E402
 from concurrent.futures import ThreadPoolExecutor  # noqa: E402
 
 from cadmus_parser_server import processors  # noqa: E402
+from cadmus_parser_server.sidecar_call import RateLimited  # noqa: E402
 
 MAX_DEPTH = 8
 MAX_SYNTHETIC_MEMBERS = int(os.environ.get("CADMUS_MAX_SYNTHETIC_MEMBERS") or 10000)
@@ -33,6 +34,8 @@ class Sink:
     def put_file(self, rel: str, src: str, ctype: str, meta: dict | None = None) -> None: ...  # `src` (a file in the work dir) also goes to the output; it stays in the work dir
     def info(self, content_type: str | None = None, meta: dict | None = None, size: int | None = None) -> None: ...  # about the input itself
     def note(self, text: str) -> None: ...
+    def fail(self, kind: str, reason: str) -> None: ...  # the file has no parse result: kind "error" | "no_processor" (index.json `failed`)
+    def done(self) -> None: ...  # a top-level input has been run to the end
 
 
 class PipeSinks:
@@ -51,8 +54,8 @@ class PipeSinks:
         assert len(line) <= LINE_MAX, "record too long"
         os.write(PROTO, line)
 
-    def fatal(self, text: str) -> None:
-        self.announce({"error": text[:1000]})
+    def fatal(self, text: str, address: list | None = None) -> None:
+        self.announce({"error": text[:1000], **({"in": address} if address else {})})
 
     def for_file(self, address: list) -> Sink:
         return _PipeSink(self, address)
@@ -105,6 +108,12 @@ class _PipeSink(Sink):
     def note(self, text):
         self.s.announce({"in": self.address, "note": text[:1000]})
 
+    def fail(self, kind, reason):
+        self.s.announce({"in": self.address, "failed": {"kind": kind, "reason": reason[:500]}})
+
+    def done(self):
+        self.s.announce({"in": self.address, "done": True})
+
 
 class File:
     """What a processor is asked about: `path` on disk, `address` (["a.zip", "docs/m.pdf"]), `rel` (the address as one name, "a.zip.d/docs/m.pdf",
@@ -153,6 +162,9 @@ class _Rec(Sink):
 
     def note(self, text):
         self.sink.note(text)
+
+    def fail(self, kind, reason):
+        self.sink.fail(kind, reason)
 
 
 class Ctx:
@@ -215,7 +227,7 @@ class Runner:
 
     def run_file(self, file: File) -> Member:
         synthetic = file.index_address is not None
-        sink, handled = _Rec(self.sinks.for_file(file.index_address if synthetic else file.address), synthetic), False
+        sink, handled, errors = _Rec(self.sinks.for_file(file.index_address if synthetic else file.address), synthetic), False, []
         for p in self.procs:
             if file.claimed:
                 break
@@ -223,15 +235,22 @@ class Runner:
                 if not p.accepts(file):
                     continue
             except Exception as e:  # noqa: BLE001
-                sink.note(f"{p.name}: accepts failed for {file.rel} ({type(e).__name__}: {e})"[:1000])
+                errors.append(f"{p.name}: accepts failed for {file.rel} ({type(e).__name__}: {e})"[:1000])
+                sink.note(errors[-1])
                 continue
             handled = True
             try:
                 p.process(sink, file, Ctx(self, file, p))
+            except RateLimited as e:  # a BaseException: no catch-all below it swallows it; it fails the job, and says on which file
+                e.address = getattr(e, "address", None) or file.index_address or file.address
+                raise
             except Exception as e:  # noqa: BLE001  one failing processor leaves a note and the rest continue
-                sink.note(f"{p.name}: {file.rel} not parsed ({type(e).__name__}: {e})"[:1000])
+                errors.append(f"{p.name}: {file.rel} not parsed ({type(e).__name__}: {e})"[:1000])
+                sink.note(errors[-1])
         if not handled:
             sink.note("not parsed (no processor)")
+        if not file.claimed and not synthetic and (errors or not handled):  # no parse result: listed in index.json `failed`
+            sink.fail("error" if errors else "no_processor", errors[-1] if errors else "no processor accepts this file")
         return Member(self, file, sink.outputs)
 
     def run_tree(self, root: str) -> None:
@@ -241,6 +260,7 @@ class Runner:
             parts = path.split("/")
             derived = any(parts[i].endswith(".d") and os.path.isfile(os.path.join(root, *parts[:i], parts[i][:-2])) for i in range(len(parts) - 1))
             self.run_file(File(os.path.join(root, path), [path], derived))
+            self.sinks.for_file([path]).done()
 
 
 def main(jobdir: str) -> None:
@@ -253,7 +273,11 @@ def main(jobdir: str) -> None:
     except processors.CycleError as e:
         sinks.fatal(str(e))
         sys.exit(2)
-    Runner(sinks, procs, job.get("options"), job.get("features"), work).run_tree(os.path.join(jobdir, "in", "tree"))
+    try:
+        Runner(sinks, procs, job.get("options"), job.get("features"), work).run_tree(os.path.join(jobdir, "in", "tree"))
+    except RateLimited as e:  # a sidecar's upstream stayed busy past CADMUS_PARSER_MAX_RETRY_TIME / _MAX_RETRIES: the job fails, with no fallback
+        sinks.fatal(f"rate limited: {e}", getattr(e, "address", None))
+        sys.exit(3)
 
 
 if __name__ == "__main__":

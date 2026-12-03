@@ -1,6 +1,6 @@
 # Thin sidecars: no concurrency cap, upstream "busy" forwarded, the parser waits and retries
 
-**Status: DRAFT. The two goals below are decided; "Open questions" lists the numbers and small details still to settle.**
+**Status: IMPLEMENTED (2026-12-03). See "Measured" and "Deviations" at the end; "Open questions" 1 and 3-5 were not settled by the user and were implemented as proposed.**
 Found by a media end-to-end run (2026-12-03): a scanned handwritten PDF got Tesseract garbage because the OCR sidecar answered
 `503 busy` to all 4 of its pages and the parser's OCR call gave up on the first 503.
 
@@ -189,4 +189,31 @@ one without reading notes. Decided: `index.json` gets a top-level **`failed`** l
 
 ## Measured
 
-(filled in by step 1 and step 5)
+`scripts/check_thin_sidecar.py`, stub upstream delay 0.5 s, 2 MiB bodies (ocr, caption), 1 MiB (asr), one sidecar process on a 4-core arm64 box, load generator in one process.
+Idle RSS 37 MiB. Columns: 200 / 503 answers, peak in flight at the upstream, sidecar CPU ms per request, peak RSS (VmHWM), median added latency (N=4 is the clean number;
+at 50 and 200 the single-process load generator uploading 100-400 MB is itself the queue).
+
+| | N | 200 | 503 | peak at upstream | cpu ms/req | RSS peak MiB | added latency ms |
+|---|---|---|---|---|---|---|---|
+| **before** (cap 4, buffered), ocr | 4 / 50 / 200 | 4 / 4 / 4 | 0 / 46 / 196 | 4 / 4 / 4 | 12.5 / 1.8 / 0.8 | 82 / 89 / 115 | 67 / n.a. / n.a. |
+| **after**, ocr | 4 / 50 / 200 | all | 0 | 4 / 50 / 103 | 10.0 / 6.8 / 7.2 | 47 / 104 / 181 | 38 / 346 / 984 |
+| **after**, caption | 4 / 50 / 200 | all | 0 | 4 / 50 / 104 | 7.5 / 7.0 / 7.2 | 47 / 105 / 184 | 39 / 353 / 962 |
+| **after**, asr (chat) | 4 / 50 / 200 | all | 0 | 4 / 50 / 129 | 10.0 / 5.0 / 5.3 | 47 / 90 / 173 | 34 / 253 / 715 |
+
+Reading: the cap was the throughput problem (46 of 50 and 196 of 200 requests refused). CPU is 5-10 ms per request, far below one core. Added latency at N=4 is 34-39 ms (under the 50 ms bar).
+Streaming cut peak RSS at N=4 from 82 to 47 MiB. **Not met**: peak RSS is not flat in N (about 0.7 MiB per in-flight request, 145 MiB over idle at N=200, not N x 64 KiB = 13 MiB):
+uvicorn/the kernel read ahead of the stream and httpx buffers on the upstream socket. It is still bounded by the body size and well below the buffered design (which holds the body plus
+its 1.4x base64 copy, about 4-5 MiB per 2 MiB request, estimated, not measured), but the threshold in Open question 1 should be revisited with a real gateway. At N=200 the peak in flight
+at the upstream is 103-129, not 200: the one-process load generator needs longer than the 0.5 s delay to upload 400 MB (a measurement limit, not a cap: the sidecar unit tests
+assert peak == N for 12 concurrent calls). The "before" run was taken after the code was written (the gate was not run first), by stashing the change.
+
+## Deviations from the plan
+
+- Caption `multipart/mixed` (video windows, at most 20 frames) is read into memory and parsed as a whole; only the single-image case streams.
+- A body without `Content-Length` is read (counted, capped) into memory first, since the upstream request needs one. No magic-byte check for `415` (the declared type only, as before).
+- With a streamed body an `oauth2` 401/403 from the upstream is not retried (the stream is consumed); the cached token is dropped so the next call gets a fresh one.
+- Worker records use the existing key `in` (not `address`): `{"in": [...], "failed": {...}}`, `{"in": [...], "done": true}`; the rate-limit fatal record carries `in` too, which is how `rate_limited` names its file.
+- Synthetic members (chunks, windows) never produce `failed` items; their ancestor does when it has no result.
+- `busy_response(r, feature, profile)` takes the two extra arguments for its log line; `sidecar_call.post` returns the response bytes.
+- The layout client now also waits without the old 5-try limit (one rule); jitter replaces its linear backoff.
+- Not done: step 7 (the consumer's media end-to-end re-run, needs the deployed stack).

@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 from PIL import Image
 
-from cadmus_parser_server import caption, modelcheck, processors, worker
+from cadmus_parser_server import caption, modelcheck, processors, worker, sidecar_call
 from conftest import MemSink
 
 
@@ -79,7 +79,7 @@ def run_job(monkeypatch, fake, features, kind="image", n_keyframes=3, options=No
             Image.new("RGB", (40, 30)).save(f"{dec}/keyframes/{i}.jpg")
         json.dump([{"n": i, "t": i * 10.0} for i in range(n_keyframes)], open(f"{dec}/keyframes.json", "w"))
     json.dump(d, open(f"{dec}/decode.json", "w"))
-    monkeypatch.setattr(caption, "BUSY_WAIT", 0)
+    monkeypatch.setattr(sidecar_call, "BUSY_WAIT", 0)
     for prefix, tok in (("CADMUS_CAPTION", "t1"), ("CADMUS_CAPTION_FALLBACK", "t2")):
         monkeypatch.setenv(f"{prefix}_URL", fake.url)
         monkeypatch.setenv(f"{prefix}_TOKEN", tok)

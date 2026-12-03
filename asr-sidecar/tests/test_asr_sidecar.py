@@ -58,3 +58,49 @@ def test_usage_is_recorded_against_the_job_token():
     c.post("/process", content=b"OGG", headers={**H, "Authorization": f"Bearer {tok}"})
     calls = c.get("/admin/jobs/j1/usage", headers={"Authorization": "Bearer adm"}).json()["calls"]
     assert [(x["feature"], x["profile"], x["outcome"], x["unit"], x["input"], x["output"]) for x in calls] == [("asr", "llm", "ok", "tokens", 5, 7)]
+
+
+# ---- no cap, upstream busy is forwarded (docs/implemented-plans/thin-sidecars.md)
+
+def _busy_client(status, headers=None, **kw):
+    app = sidecar.make_app(PROFILES, transport=httpx.MockTransport(lambda r: httpx.Response(status, headers=headers or {}, json={"error": "x"})), admin_token="adm", **kw)
+    return TestClient(app)
+
+
+def _job_token(c, profile):
+    adm = {"Authorization": "Bearer adm"}
+    return c.post("/admin/jobs", json={"job": "j1", "profile": profile}, headers=adm).json()["token"], adm
+
+
+def test_upstream_busy_is_a_503_with_retry_after_and_no_usage_row():
+    for status, ra, want in ((429, "7", "7"), (503, None, None), (429, "Wed, 21 Oct 2026 07:28:00 GMT", None)):
+        c = _busy_client(status, {"Retry-After": ra} if ra else None)
+        tok, adm = _job_token(c, 'llm')
+        r = c.post("/process", content=b'OGG', headers={**H, "Authorization": f"Bearer {tok}"})
+        assert r.status_code == 503 and r.json() == {"error": "upstream busy"} and r.headers.get("retry-after") == want
+        assert c.get("/admin/jobs/j1/usage", headers=adm).json()["calls"] == []
+    c = _busy_client(500)  # any other failure stays an error, and is a usage row
+    tok, adm = _job_token(c, 'llm')
+    assert c.post("/process", content=b'OGG', headers={**H, "Authorization": f"Bearer {tok}"}).status_code == 502
+    assert len(c.get("/admin/jobs/j1/usage", headers=adm).json()["calls"]) == 1
+
+
+def test_there_is_no_concurrency_cap():
+    import asyncio
+    peak = cur = 0
+
+    async def upstream(request):
+        nonlocal peak, cur
+        cur += 1
+        peak = max(peak, cur)
+        await asyncio.sleep(0.1)
+        cur -= 1
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+
+    async def go():
+        app = sidecar.make_app(PROFILES, transport=httpx.MockTransport(upstream))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+            rs = await asyncio.gather(*[c.post("/process", content=b'OGG', headers={**H, "Authorization": f"Bearer tl"}) for _ in range(12)])
+        assert all(r.status_code == 200 for r in rs)
+    asyncio.run(go())
+    assert peak == 12

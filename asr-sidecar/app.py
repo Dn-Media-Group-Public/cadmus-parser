@@ -3,10 +3,8 @@ processors (server/cadmus_parser_server/asr.py). POST /process with the audio as
 as `X-Chunk-Seconds`, `X-Language`, `X-Context` (percent-encoded UTF-8). Answer: JSON `{"segments": [...] | null, "raw": "..." | null, "finish_reason", "block_reason",
 "model", "language"}`: `segments` from the `transcriptions` backend, `raw` (the model's text, a JSON `{"segments": [...]}`) from `chat`.
 CADMUS_ASR_PROFILES: {name: {token, base_url, model, backend: transcriptions|chat, auth: none|bearer|google|oauth2, api_key?, audience?, token_url?, client_id?, client_secret?, client_secret_env?, scope?, token_auth?, prompt?, max_output_tokens?,
-audio_format?, response_format?, form?}} (JSON). Errors are JSON `{"error": ...}` (401, 413, 415, 502, 503). CADMUS_ASR_ADMIN_TOKEN enables usage reporting."""
+audio_format?, response_format?, form?}} (JSON). Errors are JSON `{"error": ...}` (401, 413, 415, 502, 503: the upstream is busy, retry later). CADMUS_ASR_ADMIN_TOKEN enables usage reporting."""
 
-import asyncio
-import base64
 import hmac
 import json
 import os
@@ -19,8 +17,11 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "common"))  # the image has usage.py and upstream_auth.py beside this file
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "common"))  # the image has the common/ modules beside this file
+import stream_body  # noqa: E402
 import upstream_auth  # noqa: E402
+from stream_body import TooLarge  # noqa: E402
+from upstream_busy import busy_response  # noqa: E402
 from usage import Usage  # noqa: E402
 
 PROMPT = ("Transcribe the audio verbatim, in the language spoken. Label each speaker consistently as \"Person 1\", \"Person 2\", ... for the whole recording. "
@@ -57,16 +58,19 @@ def chat_prompt(p: dict, seconds: float, language: str, context: str) -> str:
     return text
 
 
-async def call_upstream(c: httpx.AsyncClient, p: dict, audio: bytes, ctype: str, seconds: float, language: str, context: str) -> tuple[dict, dict]:
-    """(answer for the processor, upstream usage dict)."""
+async def call_upstream(c: httpx.AsyncClient, p: dict, n: int, chunks, ctype: str, seconds: float, language: str, context: str, name: str = "") -> tuple[dict, dict] | JSONResponse:
+    """(answer for the processor, upstream usage dict), or the 503 to answer when the upstream is busy. The audio (n bytes) is streamed, never held."""
     base = p["base_url"].rstrip("/")
     if p.get("backend", "transcriptions") == "chat":
         fmt = p.get("audio_format") or "ogg"
         content = [{"type": "text", "text": chat_prompt(p, seconds, language, context)},
-                   {"type": "input_audio", "input_audio": {"data": base64.b64encode(audio).decode(), "format": fmt}}]
-        r = await upstream_auth.post(c, p, base + "/chat/completions", json={
+                   {"type": "input_audio", "input_audio": {"data": stream_body.MARK, "format": fmt}}]
+        hdrs, body = stream_body.json_body({
             "model": p["model"], "messages": [{"role": "user", "content": content}], "temperature": 0, "max_tokens": int(p.get("max_output_tokens") or 32768),
-            "response_format": {"type": "json_schema", "json_schema": {"name": "transcript", "strict": True, "schema": SCHEMA}}})
+            "response_format": {"type": "json_schema", "json_schema": {"name": "transcript", "strict": True, "schema": SCHEMA}}}, n, chunks)
+        r = await upstream_auth.post(c, p, base + "/chat/completions", headers=hdrs, content=body)
+        if (busy := busy_response(r, "asr", name)) is not None:
+            return busy
         r.raise_for_status()
         d = r.json()
         ch = (d.get("choices") or [{}])[0]
@@ -78,7 +82,10 @@ async def call_upstream(c: httpx.AsyncClient, p: dict, audio: bytes, ctype: str,
         form["language"] = language
     if context:
         form["prompt"] = context
-    r = await upstream_auth.post(c, p, base + "/audio/transcriptions", data=form, files={"file": ("chunk.opus", audio, ctype)})
+    hdrs, body = stream_body.multipart_body(form, "chunk.opus", ctype, n, chunks)
+    r = await upstream_auth.post(c, p, base + "/audio/transcriptions", headers=hdrs, content=body)
+    if (busy := busy_response(r, "asr", name)) is not None:
+        return busy
     r.raise_for_status()
     d = r.json()
     segs = [{"start": s.get("start", 0), "speaker": s.get("speaker"), "text": s.get("text", "")} for s in d.get("segments") or [] if isinstance(s, dict)]
@@ -87,11 +94,10 @@ async def call_upstream(c: httpx.AsyncClient, p: dict, audio: bytes, ctype: str,
     return {"segments": segs, "raw": None, "finish_reason": None, "block_reason": None, "model": p["model"], "language": d.get("language")}, d.get("usage") or {}
 
 
-def make_app(profiles: dict, max_body: int = 25 << 20, max_concurrent: int = 4, timeout: float = 600, transport=None, admin_token: str | None = None,
+def make_app(profiles: dict, max_body: int = 25 << 20, timeout: float = 600, transport=None, admin_token: str | None = None,
              max_calls: int = 20000) -> Starlette:
     upstream_auth.validate(profiles)
     usage = Usage(admin_token, max_calls)
-    busy = asyncio.Semaphore(max_concurrent)
 
     async def process(request: Request):
         found = _profile_for(profiles, request.headers.get("authorization", ""), usage)
@@ -101,43 +107,39 @@ def make_app(profiles: dict, max_body: int = 25 << 20, max_concurrent: int = 4, 
         ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
         if not ctype.startswith("audio/"):
             return JSONResponse({"error": "audio only"}, 415)
-        if int(request.headers.get("content-length") or 0) > max_body:
-            return JSONResponse({"error": "body too large"}, 413)
-        body = b""
-        async for chunk in request.stream():
-            body += chunk
-            if len(body) > max_body:
-                return JSONResponse({"error": "body too large"}, 413)
         try:
             seconds = float(request.headers.get("x-chunk-seconds") or 0)
         except ValueError:
             seconds = 0.0
         language = urllib.parse.unquote(request.headers.get("x-language") or "")[:64]
         context = urllib.parse.unquote(request.headers.get("x-context") or "")[:4000]
-        if busy.locked():
-            return JSONResponse({"error": "busy"}, 503)
-        async with busy:
-            call = {"feature": "asr", "profile": name, "model": p["model"]}
-            try:
-                async with httpx.AsyncClient(timeout=timeout, transport=transport) as c:
-                    answer, u = await call_upstream(c, p, body, ctype, seconds, language, context)
-            except upstream_auth.TokenError as e:  # never reached the model: no usage row
-                return JSONResponse({"error": str(e)}, 502)
-            except Exception as e:  # noqa: BLE001  the processor counts the attempt as failed
-                usage.record(job, **call, outcome="error", unit="audio_seconds", input=0, output=0)
-                return JSONResponse({"error": f"upstream failed ({type(e).__name__})"}, 502)
-            chat = p.get("backend", "transcriptions") == "chat"
-            outcome = "blocked" if answer["block_reason"] or str(answer["finish_reason"]).lower() in ("content_filter", "safety") else "ok"
-            if chat:
-                usage.record(job, **call, outcome=outcome, unit="tokens", input=u.get("prompt_tokens", 0), output=u.get("completion_tokens", 0))
-            else:
-                usage.record(job, **call, outcome=outcome, unit="audio_seconds", input=u.get("seconds") or seconds, output=0)
-            return JSONResponse(answer)
+        call = {"feature": "asr", "profile": name, "model": p["model"]}
+        try:
+            n, chunks = await stream_body.incoming(request, max_body)
+            async with httpx.AsyncClient(timeout=timeout, transport=transport) as c:
+                res = await call_upstream(c, p, n, chunks, ctype, seconds, language, context, name)
+        except TooLarge:
+            return JSONResponse({"error": "body too large"}, 413)
+        except upstream_auth.TokenError as e:  # never reached the model: no usage row
+            return JSONResponse({"error": str(e)}, 502)
+        except Exception as e:  # noqa: BLE001  the processor counts the attempt as failed
+            usage.record(job, **call, outcome="error", unit="audio_seconds", input=0, output=0)
+            return JSONResponse({"error": f"upstream failed ({type(e).__name__})"}, 502)
+        if isinstance(res, JSONResponse):  # upstream busy: not a model call, no usage row
+            return res
+        answer, u = res
+        chat = p.get("backend", "transcriptions") == "chat"
+        outcome = "blocked" if answer["block_reason"] or str(answer["finish_reason"]).lower() in ("content_filter", "safety") else "ok"
+        if chat:
+            usage.record(job, **call, outcome=outcome, unit="tokens", input=u.get("prompt_tokens", 0), output=u.get("completion_tokens", 0))
+        else:
+            usage.record(job, **call, outcome=outcome, unit="audio_seconds", input=u.get("seconds") or seconds, output=0)
+        return JSONResponse(answer)
 
     return Starlette(routes=[Route("/process", process, methods=["POST"]), Route("/health", lambda r: JSONResponse({"ok": True})), *usage.routes(profiles)])
 
 
 def app_from_env() -> Starlette:
     e = os.environ
-    return make_app(json.loads(e["CADMUS_ASR_PROFILES"]), int(e.get("CADMUS_ASR_MAX_BODY") or 25 << 20), int(e.get("CADMUS_ASR_MAX_CONCURRENT") or 4), float(e.get("CADMUS_ASR_TIMEOUT") or 600),
+    return make_app(json.loads(e["CADMUS_ASR_PROFILES"]), int(e.get("CADMUS_ASR_MAX_BODY") or 25 << 20), float(e.get("CADMUS_ASR_TIMEOUT") or 600),
                     admin_token=e.get("CADMUS_ASR_ADMIN_TOKEN") or None, max_calls=int(e.get("CADMUS_PARSE_USAGE_MAX_CALLS") or 20000))

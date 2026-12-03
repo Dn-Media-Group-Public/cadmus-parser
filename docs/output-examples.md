@@ -196,7 +196,7 @@ terse/track.gpx.md
 
 ## A file nothing accepts
 
-Stored, `index.json` notes "not parsed (no processor)"; this is not a failure.
+Stored; `index.json` notes "not parsed (no processor)" and lists it in `failed` with `"kind": "no_processor"`. See also: [Plan: Thin sidecars](implemented-plans/thin-sidecars.md)
 
 ## Your own format
 

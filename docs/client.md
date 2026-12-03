@@ -32,6 +32,7 @@ index = client.index("s3://bucket/jobs/42/out", creds["s3://bucket/jobs/42/out"]
 
 - `post` raises `ParseError(status, message)` (status 0 = no answer); one retry after a second on 503 or a refused connection. `started.id` and `started.owner`
   are what renewals need.
+- Read `failed` of the index to know which files have no parse result (see [index.json](reference.md#statusjson-and-indexjson)); a job that failed `rate limited` has an `error` starting `parser exited with 3: rate limited:`.
 - There is no GET: `status`, `wait` and `index` read `status.json` / `index.json` from the output base with the credential you already have. `status` applies the
   heartbeat rule (`running` older than 30 s reads as `failed`, "wrapper lost"); `wait` polls with backoff (50 ms to 1 s) and returns `{"status": "done" | "failed",
   "error"?}`; a `poll_timeout` that is too short for the longest class reads as failed. The `options` of `read`, `status`, `wait` and `index` may be a callable

@@ -1,16 +1,14 @@
 """Layout chain client (docs/implemented-plans/figure-extraction.md): the regions on a page image from the profiles the job named, in order, through the layout sidecar's protocol.
 The wrapper puts CADMUS_LAYOUT_CHAIN = JSON [{name, url, token}, ...] in the environment, exactly the profiles the job asked for; without it there is no layout code path.
 A page goes to the next profile when a profile's answer is unreliable (no box of any label, or a confidence below the profile's own `escalate_below`, which the sidecar reports
-with the answer) and on any error; 503 (the sidecar is full) is waited out, not counted. The last profile's answer stands."""
+with the answer) and on any error; 503 (busy) is waited out, not counted (sidecar_call). The last profile's answer stands."""
 
 import json
 import os
-import time
-import urllib.error
-import urllib.request
+
+from cadmus_parser_server import sidecar_call
 
 TIMEOUT = int(os.environ.get("CADMUS_LAYOUT_TIMEOUT") or 120)
-BUSY_RETRIES, BUSY_WAIT = 5, float(os.environ.get("CADMUS_LAYOUT_BUSY_WAIT") or 3)
 
 
 def chain() -> list:
@@ -22,18 +20,9 @@ def enabled() -> bool:
 
 
 def call(entry: dict, png: bytes, langs: list) -> dict:
-    """One POST /process of the profile `entry`. Raises on any failure; waits while the sidecar answers 503."""
+    """One POST /process of the profile `entry`. Raises on any failure; waits while it answers 503."""
     headers = {"Authorization": f"Bearer {entry['token']}", "Content-Type": "image/png", **({"X-Language": ",".join(langs)} if langs else {})}
-    for i in range(BUSY_RETRIES + 1):
-        req = urllib.request.Request(entry["url"].rstrip("/") + "/process", data=png, method="POST", headers=headers)
-        try:
-            with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-                return json.loads(r.read())
-        except urllib.error.HTTPError as e:
-            if e.code != 503 or i == BUSY_RETRIES:
-                raise
-            time.sleep(BUSY_WAIT * (i + 1))
-    raise RuntimeError("unreachable")
+    return json.loads(sidecar_call.post(entry["url"].rstrip("/") + "/process", png, headers, TIMEOUT, "layout"))
 
 
 def confidence(ans: dict) -> float | None:

@@ -15,8 +15,8 @@ import os
 import sys
 from collections.abc import Mapping
 
-# feature -> (default timeout, default max body, default max concurrent)
-SIDECARS = {"ocr": (120, 10485760, 4), "asr": (600, 26214400, 4), "caption": (120, 33554432, 4), "layout": (120, 10485760, 2)}
+# feature -> (default timeout, default max body[, default max concurrent]): only the layout sidecar runs local compute and caps it
+SIDECARS = {"ocr": (120, 10485760), "asr": (600, 26214400), "caption": (120, 33554432), "layout": (120, 10485760, 2)}
 FALLBACKS = {"asr": "ASR_FALLBACK", "caption": "CAPTION_FALLBACK"}  # the fallback model is served by the same sidecar: its table is generated from the same profiles
 
 
@@ -35,7 +35,7 @@ def overlay(environ: Mapping[str, str]) -> dict:
     if dev := e.get("CADMUS_DEV_STORE"):
         allow = f"{e.get('CADMUS_PROXY_ALLOW', '')} {dev}".strip()
         doc["services"]["blob-sidecar"] = {"networks": [e.get("CADMUS_DEV_STORE_NETWORK") or dev.split(":")[0]], "environment": {"CADMUS_PROXY_ALLOW": allow}}
-    for feature, (timeout, max_body, concurrent) in SIDECARS.items():
+    for feature, (timeout, max_body, *concurrent) in SIDECARS.items():
         F = feature.upper()
         if not (raw := e.get(f"CADMUS_{F}_PROFILES", "").strip()):
             continue
@@ -60,7 +60,7 @@ def overlay(environ: Mapping[str, str]) -> dict:
             "environment": {f"CADMUS_{F}_PROFILES": json.dumps({n: {**p, "token": derive(key, feature, n)} for n, p in profiles.items()}),
                             f"CADMUS_{F}_ADMIN_TOKEN": admin, f"CADMUS_{F}_TIMEOUT": e.get(f"CADMUS_{F}_TIMEOUT") or str(timeout),
                             f"CADMUS_{F}_MAX_BODY": e.get(f"CADMUS_{F}_MAX_BODY") or str(max_body),
-                            f"CADMUS_{F}_MAX_CONCURRENT": e.get(f"CADMUS_{F}_MAX_CONCURRENT") or str(concurrent)},
+                            **({f"CADMUS_{F}_MAX_CONCURRENT": e.get(f"CADMUS_{F}_MAX_CONCURRENT") or str(concurrent[0])} if concurrent else {})},
             "networks": [f"parse-{feature}", "public"]}
     return doc
 

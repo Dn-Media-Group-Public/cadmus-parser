@@ -49,7 +49,7 @@ MAX_DEPTH = 8  # archive levels in index.json
 MAX_META = 2000  # bytes of one entry's `meta`, as JSON
 # the operator settings the parser process enforces (no secret): the only part of the wrapper's own environment a parser gets; CADMUS_PARSE_PASS_ENV adds names
 PARSER_ENV = ("CADMUS_MAX_PARSE_BYTES", "CADMUS_MAX_PARSE_BYTES_FILES", "CADMUS_MAX_PARSE_BYTES_IMAGE", "CADMUS_MAX_PARSE_BYTES_VIDEO", "CADMUS_MAX_PARSE_BYTES_SOUND", "CADMUS_MAX_ARCHIVE_BYTES", "CADMUS_MAX_ARCHIVE_MEMBERS", "CADMUS_PARSE_MEMBER_WORKERS", "CADMUS_MAX_SYNTHETIC_MEMBERS", "CADMUS_METADATA_TIMEOUT", "CADMUS_METADATA_MAX_MEM", "CADMUS_METADATA_MAX_BYTES", "CADMUS_OCR_TIMEOUT",
-              "CADMUS_OCR_LANGS", "CADMUS_OCR_DEFAULT_LANGS", "CADMUS_LAYOUT_TIMEOUT", "CADMUS_LAYOUT_BUSY_WAIT", "CADMUS_OCR_MIN_CONF", "CADMUS_OCR_MIN_CHARS", "CADMUS_OCR_DPI", "CADMUS_OCR_MAX_PAGES", "CADMUS_OCR_MAX_SIDE", "CADMUS_OCR_TESSERACT_TIMEOUT", "CADMUS_ASR_TIMEOUT", "CADMUS_ASR_BUSY_WAIT", "CADMUS_CAPTION_TIMEOUT", "CADMUS_CAPTION_BUSY_WAIT")
+              "CADMUS_OCR_LANGS", "CADMUS_OCR_DEFAULT_LANGS", "CADMUS_LAYOUT_TIMEOUT", "CADMUS_LAYOUT_BUSY_WAIT", "CADMUS_OCR_MIN_CONF", "CADMUS_OCR_MIN_CHARS", "CADMUS_OCR_DPI", "CADMUS_OCR_MAX_PAGES", "CADMUS_OCR_MAX_SIDE", "CADMUS_OCR_TESSERACT_TIMEOUT", "CADMUS_ASR_TIMEOUT", "CADMUS_ASR_BUSY_WAIT", "CADMUS_CAPTION_TIMEOUT", "CADMUS_CAPTION_BUSY_WAIT", "CADMUS_OCR_BUSY_WAIT", "CADMUS_PARSER_MAX_RETRY_TIME", "CADMUS_PARSER_MAX_RETRIES")
 
 
 def sidecar_call(p: dict, method: str, path: str, body: dict | None = None) -> dict:
@@ -262,6 +262,23 @@ class Index:
     def __init__(self, inputs: dict, max_entries: int):
         self.files = {rel: {"size": size, "outputs": {}} for rel, size in inputs.items()}
         self.entries, self.max_entries, self.notes = len(inputs), max_entries, []
+        self.failed: list = []  # files with no parse result: {file: address, kind, reason}
+        self.done: set = set()  # top-level inputs the parser ran to the end
+
+    def fail(self, address, kind: str, reason) -> None:
+        self.entry(address)  # validates the address
+        if len(self.failed) >= self.max_entries:
+            self._cap(f"more than {self.max_entries} failed files: the rest is not listed")
+        else:
+            self.failed.append({"file": address, "kind": kind, "reason": str(reason)[:500]})
+
+    def fail_unfinished(self, error: str, limited: list | None) -> None:
+        """A failed job: the file the rate limit hit, and every input the parser never finished (an archive's unreached members are not listed: the archive is the entry)."""
+        if limited:
+            self.fail(limited, "rate_limited", error)
+        for rel in self.files:
+            if rel not in self.done and not (limited and limited[0] == rel):
+                self.fail([rel], "not_reached", error)
 
     def entry(self, address) -> dict | None:
         """The entry of `address`, created on demand below the first element; None (and a note) past the depth or entry cap."""
@@ -311,7 +328,7 @@ class Job:
         self.input = Side(w, body["input"]["url"], body["input"].get("options") or {})
         self.output = Side(w, body["output"]["url"], body["output"].get("options") or {})
         self.key = body["output"]["url"].rstrip("/")  # the job's identity
-        self.timed_out, self.total, self.notes, self.paths, self.worker_error = False, 0, [], set(), None
+        self.timed_out, self.total, self.notes, self.paths, self.worker_error, self.limited = False, 0, [], set(), None, None
         self.reg_errors: list = []
         self.tokens: dict = {}  # feature -> job token, for sidecars that report usage
 
@@ -481,9 +498,22 @@ class Job:
             raise ProtocolError("record is not JSON") from None
         if not isinstance(rec, dict):
             raise ProtocolError("record is not an object")
-        if "error" in rec:  # the worker could not start (a processor cycle): the reason of the failure
+        if "error" in rec:  # the worker could not start (a processor cycle), or the rate limit: the reason of the failure (and the file it hit)
             self.worker_error = str(rec["error"])[:1000]
+            if "in" in rec:
+                self.index.entry(rec["in"])
+                self.limited = rec["in"]
             return
+        if "done" in rec or "failed" in rec:
+            self.index.entry(rec.get("in"))
+            if "done" in rec:
+                if len(rec["in"]) == 1:
+                    self.index.done.add(rec["in"][0])
+                return
+            f = rec["failed"]
+            if not isinstance(f, dict) or f.get("kind") not in ("error", "no_processor"):  # the other kinds are the wrapper's own
+                raise ProtocolError("bad failed record")
+            return self.index.fail(rec["in"], f["kind"], f.get("reason") or "")
         if "note" in rec and "in" not in rec:  # a remark of the wrapper-level index.json
             return self.note(None, rec["note"])
         if "info" in rec or "note" in rec:
@@ -513,7 +543,9 @@ class Job:
 
     def finish(self, error: str | None, tb: str | None = None) -> None:
         """index.json first (artefacts already uploaded stay), then status.json."""
-        index = {"files": self.index.files, **({"notes": "\n".join(self.index.notes)} if self.index.notes else {})}
+        if error:
+            self.index.fail_unfinished(error, self.limited)
+        index = {"files": self.index.files, "failed": self.index.failed, **({"notes": "\n".join(self.index.notes)} if self.index.notes else {})}
         self.write_json("index.json", index)
         self.status("failed" if error else "done", error, tb, self.collect())
 

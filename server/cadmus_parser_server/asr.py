@@ -8,19 +8,15 @@ import json
 import os
 import re
 import subprocess
-import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections import Counter
 from difflib import SequenceMatcher
 
-from cadmus_parser_server import modelcheck
+from cadmus_parser_server import modelcheck, sidecar_call
 
 DEFAULTS = {"chunk_seconds": 300, "chunk_overlap_seconds": 30, "language": "", "context": "", "workers": 4}
 MIN_TAIL_S = 60
 TIMEOUT = int(os.environ.get("CADMUS_ASR_TIMEOUT") or 600)
-BUSY_RETRIES, BUSY_WAIT = 5, float(os.environ.get("CADMUS_ASR_BUSY_WAIT") or 3)  # 503 = the sidecar is full: wait, not an attempt
 MATCH_RATIO, MATCH_MIN_CHARS = 0.6, 12
 CHUNK_NAME = re.compile(r"^chunk-\d{4,}\.opus$")
 HANDLERS = ("sizecap", "archives", "markdown", "binary", "html", "apk", "documents")  # asr must see a file before these (the last one would try markitdown on audio)
@@ -104,23 +100,14 @@ def merge(chunks: list) -> tuple[list, str]:
 # ---- the sidecar call ---------------------------------------------------------------------------------------------
 
 def call(prefix: str, audio_path: str, seconds: float, opts: dict) -> dict:
-    """One POST /process to the sidecar of `<prefix>_URL`. Raises on any failure; waits (not an attempt) while the sidecar answers 503."""
+    """One POST /process to the sidecar of `<prefix>_URL`. Raises on any failure; waits (not an attempt) while it answers 503 (sidecar_call)."""
     with open(audio_path, "rb") as f:
         body = f.read()
     headers = {"Authorization": f"Bearer {os.environ[prefix + '_TOKEN']}", "Content-Type": "audio/ogg", "X-Chunk-Seconds": f"{seconds:.1f}"}
     for key, hdr in (("language", "X-Language"), ("context", "X-Context")):
         if opts.get(key):
             headers[hdr] = urllib.parse.quote(" ".join(str(opts[key]).split()))
-    for i in range(BUSY_RETRIES + 1):
-        req = urllib.request.Request(os.environ[prefix + "_URL"].rstrip("/") + "/process", data=body, method="POST", headers=headers)
-        try:
-            with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-                return json.loads(r.read())
-        except urllib.error.HTTPError as e:
-            if e.code != 503 or i == BUSY_RETRIES:
-                raise
-            time.sleep(BUSY_WAIT * (i + 1))
-    raise RuntimeError("unreachable")
+    return json.loads(sidecar_call.post(os.environ[prefix + "_URL"].rstrip("/") + "/process", body, headers, TIMEOUT, "asr"))
 
 
 def _opts(ctx) -> dict:
