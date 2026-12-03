@@ -8,3 +8,4 @@ Implementation order: `processor-handoff` (done: [implemented](../implemented-pl
 `figure-extraction` is done: [implemented](../implemented-plans/figure-extraction.md). `thin-sidecars` is done: [implemented](../implemented-plans/thin-sidecars.md). The `oauth2-upstream-auth` plan is done: [implemented](../implemented-plans/oauth2-upstream-auth.md).
 
 - [media-markdown](media-markdown.md) — combined time-interleaved `parsed/<path>.md` for images, video and audio from ASR, captions and frame OCR
+- [page-images](page-images.md) — draft: extract the image of PDF pages that are not text-rich (one Tesseract pass, three tiers) as `page-NNNN/page.png` members, caption them; layout only on text-rich pages
