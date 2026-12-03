@@ -8,3 +8,4 @@ Implementation order: `processor-handoff` (done: [implemented](../implemented-pl
 `figure-extraction` is done: [implemented](../implemented-plans/figure-extraction.md). The `oauth2-upstream-auth` plan is done: [implemented](../implemented-plans/oauth2-upstream-auth.md).
 
 - [media-markdown](media-markdown.md) — combined time-interleaved `parsed/<path>.md` for images, video and audio from ASR, captions and frame OCR
+- [thin-sidecars](thin-sidecars.md) — drop the concurrency cap of the OCR/ASR/caption sidecars (check they are thin), forward upstream busy as 503, parser waits and retries
