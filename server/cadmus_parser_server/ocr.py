@@ -143,11 +143,11 @@ def orientation(img, o: dict, notes: list) -> int:
 
 # ---- the page -----------------------------------------------------------------------------------------------------
 
-PAGE_DEFAULTS = {"max_side": MAX_SIDE, "score_min": 0.3, "min_side": 64, "min_area_frac": 0.01, "max_figures": 30, "workers": 4, "min_object_cover": 0.9, "min_stddev": 2.0,
+PAGE_DEFAULTS = {"max_side": MAX_SIDE, "score_min": 0.3, "min_side": 64, "min_area_frac": 0.01, "whole_frac": 0.95, "max_figures": 30, "workers": 4, "min_object_cover": 0.9, "min_stddev": 2.0,
                  "router_min_words": 20, "orient_min_score": 0.6, "max_black_frac": 0.95, "dark": 16}
 
 
-def _kept_pictures(boxes: list, scale: tuple, size: tuple, o: dict) -> list:
+def _kept_pictures(boxes: list, scale: tuple, size: tuple, o: dict, drop_whole: bool = False) -> list:
     """[(box, full-resolution bbox)] of the picture boxes worth cropping, in the answer's order."""
     out = []
     for b in boxes:
@@ -156,6 +156,8 @@ def _kept_pictures(boxes: list, scale: tuple, size: tuple, o: dict) -> list:
         x0, y0, x1, y1 = (max(0, min(lim, round(v * s))) for v, s, lim in zip(b["bbox"], (scale[0], scale[1], scale[0], scale[1]), (size[0], size[1], size[0], size[1])))
         if min(x1 - x0, y1 - y0) < int(o["min_side"]) or (x1 - x0) * (y1 - y0) < float(o["min_area_frac"]) * size[0] * size[1]:
             continue
+        if drop_whole and (x1 - x0) * (y1 - y0) >= float(o["whole_frac"]) * size[0] * size[1]:
+            continue  # a standalone image file: its near-full box is the file itself, a re-encoded copy would be a new node (and recurse)
         out.append((b, (x0, y0, x1, y1)))
     return out[:int(o["max_figures"])]
 
@@ -165,11 +167,11 @@ def black_fraction(crop, dark: int) -> float:
     return sum(h[:dark]) / max(1, crop.width * crop.height)
 
 
-def ocr_page(img, o: dict, out_dir: str, prefix: str = "page-0001", want_layout: bool = False) -> dict:
+def ocr_page(img, o: dict, out_dir: str, prefix: str = "page-0001", want_layout: bool = False, drop_whole: bool = False) -> dict:
     """Everything for one page image: the router, then on the text route LightOn's text and the layout chain (in parallel), on the image route the `layout-image` chain only; the text
     (the answering profile's markdown for a `full` one, else the OCR text followed by the figure links in reading order), and the figure crops (`member-NNNN.png`, rotated upright by
     the page's orientation) and table files (`member-tNNNN.md`) in `out_dir`, cut from the full-resolution image. A box whose crop is almost all black is a redaction: no file,
-    no link, recorded in `redactions`. `want_layout`: the job may have layout (false for the crops of an earlier page). `prefix` names the members (`<prefix>/fig-1.png`).
+    no link, recorded in `redactions`. `want_layout`: the job may have layout (false for the crops of an earlier page). `drop_whole`: the page is a standalone image file, not a PDF page: no figure covering `whole_frac` of it. `prefix` names the members (`<prefix>/fig-1.png`).
     Returns {route, words, text, how, notes, full, profile, engine, max_figure_members, ocr_failed, layout_failed, figures: [{file, member, bbox, score}], redactions: [{bbox, score}],
     tables: [{file, member, bbox}], size}. Never raises for OCR or layout failures."""
     from PIL import Image
@@ -209,7 +211,7 @@ def ocr_page(img, o: dict, out_dir: str, prefix: str = "page-0001", want_layout:
     r["engine"], r["max_figure_members"], r["full"] = ans.get("engine"), ans.get("max_figure_members"), bool(ans.get("full"))
     scale = (img.width / ans["width"], img.height / ans["height"])
     os.makedirs(out_dir, exist_ok=True)
-    figs, md = _kept_pictures(ans["boxes"], scale, img.size, o), []
+    figs, md = _kept_pictures(ans["boxes"], scale, img.size, o, drop_whole), []
     angle = orientation(img, o, r["notes"]) if figs else 0
     links = {}
     for b, bb in figs:

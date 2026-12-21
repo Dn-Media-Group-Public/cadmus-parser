@@ -284,7 +284,7 @@ and keeps each as an image member that goes through the normal image chain (thum
 decides which profiles exist, the default chain and the allowed set (`LAYOUT_*` above); the job picks its chain among them (`["docling"]` = Docling required, no silent fallback).
 
 Options, `options["page-ocr"]`: `max_side` (2048, the page is downscaled for the models; crops are cut from the full-resolution page), `score_min` (0.3), `min_side` (64 px),
-`min_area_frac` (0.01 of the page), `max_figures` (30 per page), `max_figure_members` (per file; tightens the answering profile's own cap: `yolo-onnx` 2000, `docling-serve` 1000, `mineru` 1000, `openai-vlm` 200),
+`min_area_frac` (0.01 of the page), `whole_frac` (0.95; for a standalone image file, not a PDF page: a figure covering this much of it is not extracted, it would be a re-encoded copy of the file), `max_figures` (30 per page), `max_figure_members` (per file; tightens the answering profile's own cap: `yolo-onnx` 2000, `docling-serve` 1000, `mineru` 1000, `openai-vlm` 200),
 `workers` (4), `router_min_words` (20), `orient_min_score` (0.6), `max_black_frac` (0.95), `dark` (16).
 
 Output: the crops are members of the real file, `doc.pdf.d/page-0003/fig-1.png` (`page-0001/…` for an image), in page order; `members` keeps each crop as

@@ -46,14 +46,14 @@ class PageOcr:
         u = _unit_of(file)
         with Image.open(u["image"]) as img:
             img.load()
-            res = ocr.ocr_page(img, ctx.options_of("page-ocr"), ctx.dir(), u["prefix"], u["layout"])
+            res = ocr.ocr_page(img, ctx.options_of("page-ocr"), ctx.dir(), u["prefix"], u["layout"], bool(u.get("drop_whole")))
         with open(os.path.join(ctx.dir(), "page.json"), "w") as f:
             json.dump(res, f)
 
 
 # ---- the parent's side --------------------------------------------------------------------------------------------
 
-def run_pages(ctx, sink, file, pages: list, layout_ok: bool) -> list:
+def run_pages(ctx, sink, file, pages: list, layout_ok: bool, drop_whole: bool = False) -> list:
     """pages [(number, image path)] -> [page result or None], in order: the units are run in parallel as synthetic members of `file`."""
     o = {**ocr.PAGE_DEFAULTS, **ctx.options_of("page-ocr")}
     if ctx.options_of("ocr").get("langs"):
@@ -62,7 +62,7 @@ def run_pages(ctx, sink, file, pages: list, layout_ok: bool) -> list:
     for n, image in pages:
         name = f"page-{n:04d}.json"
         with open(os.path.join(base, name), "w") as f:
-            json.dump({"page": n, "image": image, "prefix": f"page-{n:04d}", "layout": layout_ok}, f)
+            json.dump({"page": n, "image": image, "prefix": f"page-{n:04d}", "layout": layout_ok, "drop_whole": drop_whole}, f)
         items.append((os.path.join(base, name), name))
     out = []
     for m in ctx.recurse_many(items, workers=int(o["workers"]), synthetic=True):
@@ -245,7 +245,7 @@ def pdf_markdown(raw: bytes, path: str, text: str, sink, ctx, file) -> str:
 def image_markdown(file, ctx, sink) -> str:
     """The OCR text of an image file, as page 1 (media-markdown); its figures become members `page-0001/fig-1.png`."""
     units = [(1, file.path)]
-    (res,) = run_pages(ctx, sink, file, units, want_layout(ctx, file))
+    (res,) = run_pages(ctx, sink, file, units, want_layout(ctx, file), drop_whole=True)
     if res is None:
         sink.note(f"{file.rel}: ocr failed")
         return ""

@@ -390,3 +390,12 @@ def test_thresholds_change_the_outcome(monkeypatch):
     assert pages_json(s)[0]["candidates"][0]["kind"] == "object"
     s = pdf_run(monkeypatch, pdf, options={"page-ocr": {"min_object_cover": 1.5, "min_stddev": 999}})
     assert pages_json(s)[0]["candidates"][0]["skipped"] == "blank"
+
+
+def test_whole_image_box_dropped_only_for_image_files():
+    from cadmus_parser_server import ocr
+
+    boxes = [{"label": "picture", "bbox": [0, 0, 1169, 413], "score": 0.9}, {"label": "picture", "bbox": [100, 50, 400, 300], "score": 0.9}]
+    o = dict(ocr.PAGE_DEFAULTS)
+    assert len(ocr._kept_pictures(boxes, (1, 1), (1170, 413), o)) == 2  # a PDF page keeps a whole-page figure
+    assert len(ocr._kept_pictures(boxes, (1, 1), (1170, 413), o, drop_whole=True)) == 1  # a standalone image does not
