@@ -58,12 +58,12 @@ def stub(monkeypatch):
 
 def test_ocr_waits_out_503_the_bug_of_the_e2e_run(stub):
     s = stub([503, 503])
-    assert ocr.remote_ocr(b"png") == "ok" and s.hits == 3
+    assert ocr.remote_ocr(b"png") == ("ok", False) and s.hits == 3
 
 
 def test_unset_limits_wait_indefinitely_and_other_errors_propagate(stub):
     s = stub([503] * 12)
-    assert ocr.remote_ocr(b"png") == "ok" and s.hits == 13
+    assert ocr.remote_ocr(b"png") == ("ok", False) and s.hits == 13
     stub([502])
     with pytest.raises(Exception, match="502"):
         ocr.remote_ocr(b"png")
@@ -84,7 +84,7 @@ def test_waits_are_jittered_and_retry_after_is_honoured(stub, monkeypatch):
 
 
 @pytest.mark.parametrize("var, val", [("CADMUS_PARSER_MAX_RETRIES", "2"), ("CADMUS_PARSER_MAX_RETRY_TIME", "0.05")])
-def test_a_set_limit_ends_in_rate_limited_and_no_tesseract_fallback(stub, monkeypatch, var, val):
+def test_a_set_limit_ends_in_rate_limited_and_no_empty_page_fallback(stub, monkeypatch, var, val):
     monkeypatch.setenv(var, val)
     monkeypatch.setattr(sidecar_call, "BUSY_WAIT", 0.03)
     s = stub([503] * 50)
@@ -93,9 +93,9 @@ def test_a_set_limit_ends_in_rate_limited_and_no_tesseract_fallback(stub, monkey
     assert s.hits < 50
     monkeypatch.setattr(ocr, "remote_ocr", lambda *a, **k: (_ for _ in ()).throw(RateLimited("ocr", 1, 2)))
     from PIL import Image
-    monkeypatch.setattr(ocr, "enabled", lambda: True)
-    with pytest.raises(RateLimited):  # poor_fallback's catch-all does not take it: no Tesseract text is kept
-        ocr.poor_fallback(Image.new("RGB", (40, 40)), "", 0, None)
+    monkeypatch.setattr(ocr, "enabled", lambda role="ocr": True)
+    with pytest.raises(RateLimited):  # ocr_page's catch-all does not take it: the job fails, no empty page is kept
+        ocr.ocr_page(Image.new("RGB", (40, 40)), {}, "/nonexistent")
 
 
 def test_rate_limited_crosses_a_thread_pool_and_carries_its_file():
@@ -136,3 +136,9 @@ def test_killed_job_lists_not_reached_and_rate_limited_in_index(service):
     j = ok.job({"a.md": b"# a"})
     j.post()
     assert j.wait()["status"] == "done" and j.index()["failed"] == []
+
+
+def test_response_headers_come_back_lower_cased(stub):
+    s = stub([])
+    body, h = sidecar_call.post_with_headers(s.url, b"x", {}, 5, "ocr")
+    assert body == b"ok" and h["content-length"] == "2"

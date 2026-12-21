@@ -1,115 +1,150 @@
-"""OCR of images and scanned PDF pages (docs/implemented-plans/ocr-hybrid.md): Tesseract first, the OCR sidecar when the result is poor; `ocr_page` is the one place where
-the work for a page happens (OCR, the figure-extraction gate, the layout chain, crops: docs/implemented-plans/figure-extraction.md).
-The wrapper puts CADMUS_OCR_URL and CADMUS_OCR_TOKEN in the environment only when the job asked for remote OCR (`features.ocr`); without them there is
-no remote code path. A failure (sidecar down, timeout, token or endpoint error) never fails the parse: Tesseract's text is kept and noted."""
+"""OCR of images and scanned PDF pages (docs/implemented-plans/ocr-models.md): every model is remote. The text comes from the OCR sidecar (LightOnOCR), the figure boxes from the layout chain
+(MinerU), a router read (`ocr-route`) decides per page whether it is a text page (both) or an image page (the `layout-image` chain only, no text); `ocr_page` is the one place where
+the work for a page happens. The wrapper puts CADMUS_OCR_URL/TOKEN (and CADMUS_OCR_ROUTE_*, CADMUS_OCR_FRAMES_*) in the environment only for the features the job asked for; without them
+there is no remote code path. A failure (sidecar down, timeout, token or endpoint error) never fails the parse: that part of the page is empty, noted, and flagged in pages.json."""
 
 import io
+import json
 import os
 import re
+import select
+import subprocess
+import sys
+import tempfile
+import threading
 import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 
 from cadmus_parser_server import layout, sidecar_call
 
 TIMEOUT = int(os.environ.get("CADMUS_OCR_TIMEOUT") or 120)
-LANGS = os.environ.get("CADMUS_OCR_LANGS") or "nor+eng"  # the Tesseract packs installed in the image (native names): what a job may select from
-DEFAULT_LANGS = os.environ.get("CADMUS_OCR_DEFAULT_LANGS") or ""  # BCP 47 tags, a subset of the available ones; a job's options["ocr"]["langs"] overrides it
-MIN_CONF = int(os.environ.get("CADMUS_OCR_MIN_CONF") or 70)
-MIN_CHARS = int(os.environ.get("CADMUS_OCR_MIN_CHARS") or 20)  # accepted Tesseract text below this is poor; a PDF page below it counts as scanned
+MIN_CHARS = int(os.environ.get("CADMUS_OCR_MIN_CHARS") or 20)  # a PDF text layer with at least this many characters counts as a text layer
 DPI = int(os.environ.get("CADMUS_OCR_DPI") or 200)
 MAX_PAGES = int(os.environ.get("CADMUS_OCR_MAX_PAGES") or 50)
-MAX_SIDE = int(os.environ.get("CADMUS_OCR_MAX_SIDE") or 2000)
-TESSERACT_TIMEOUT = int(os.environ.get("CADMUS_OCR_TESSERACT_TIMEOUT") or 60)
+MAX_SIDE = int(os.environ.get("CADMUS_OCR_MAX_SIDE") or 2048)
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif", "image/tiff", "image/bmp"}
+ROLES = {"ocr": "CADMUS_OCR", "ocr-route": "CADMUS_OCR_ROUTE", "ocr-frames": "CADMUS_OCR_FRAMES"}  # the OCR features -> environment prefix
 
 
-def enabled() -> bool:
-    return bool(os.environ.get("CADMUS_OCR_URL") and os.environ.get("CADMUS_OCR_TOKEN"))
+def enabled(role: str = "ocr") -> bool:
+    p = ROLES[role]
+    return bool(os.environ.get(f"{p}_URL") and os.environ.get(f"{p}_TOKEN"))
 
 
-def remote_ocr(image: bytes, content_type: str = "image/png", tags: list | None = None) -> str:
-    """Transcript of a PNG/JPEG (already downscaled) from the profile this job was given. Raises on any failure."""
-    headers = {"Authorization": f"Bearer {os.environ['CADMUS_OCR_TOKEN']}", "Content-Type": content_type, **({"X-Language": ",".join(tags)} if tags else {})}
-    return sidecar_call.post(os.environ["CADMUS_OCR_URL"].rstrip("/") + "/process", image, headers, TIMEOUT, "ocr").decode("utf-8", "replace")  # the transcript is the text/plain body
+def remote_ocr(image: bytes, role: str = "ocr", content_type: str = "image/png") -> tuple[str, bool]:
+    """(transcript, truncated) of a PNG/JPEG (already prepared by `_png`) from the profile of `role` this job was given. Raises on any failure."""
+    p = ROLES[role]
+    headers = {"Authorization": f"Bearer {os.environ[p + '_TOKEN']}", "Content-Type": content_type}
+    body, h = sidecar_call.post_with_headers(os.environ[p + "_URL"].rstrip("/") + "/process", image, headers, TIMEOUT, "ocr")
+    return body.decode("utf-8", "replace"), h.get("x-truncated") == "1"  # the transcript is the text/plain body
 
 
-# BCP 47 tag -> Tesseract pack; a tag is tried whole (`zh-Hans`), then by its primary subtag (`nb-NO` -> `nb`)
-TESS = {"en": "eng", "nb": "nor", "nn": "nor", "no": "nor", "da": "dan", "sv": "swe", "fi": "fin", "is": "isl", "de": "deu", "de-Latf": "Fraktur", "fr": "fra", "es": "spa",
-        "it": "ita", "pt": "por", "nl": "nld", "pl": "pol", "cs": "ces", "ru": "rus", "uk": "ukr", "el": "ell", "tr": "tur", "ar": "ara", "he": "heb", "ja": "jpn", "ko": "kor",
-        "zh-Hans": "chi_sim", "zh-Hant": "chi_tra", "zh": "chi_sim"}
+def _png(img, native: bool = False) -> bytes:
+    """RGB PNG of a PIL image, the longest side downscaled to MAX_SIDE (LANCZOS), never upscaled; `native`: no downscale (the router read)."""
+    from PIL import Image
 
-
-def resolve_langs(requested, note=lambda s: None) -> tuple[str, list]:
-    """(Tesseract `lang` string, BCP 47 tags for the remote engines) from the job's `options["ocr"]["langs"]` (a list of BCP 47 tags), else CADMUS_OCR_DEFAULT_LANGS. A tag with no pack
-    mapping or no installed pack is dropped with a note; with nothing left (or nothing asked) every installed pack is used and the remote engines get no hint."""
-    asked = requested if requested else re.split(r"[\s,+]+", DEFAULT_LANGS.strip())
-    asked = [t for t in asked if isinstance(t, str) and t]
-    installed, packs, tags = set(LANGS.split("+")), [], []
-    for t in asked:
-        pack = TESS.get(t) or TESS.get(t.split("-")[0])
-        if pack in installed:
-            packs.append(pack)
-            tags.append(t)
-        else:
-            note(f"ocr: language {t!r} dropped ({'no such pack installed' if pack else 'unknown language tag'})")
-    return ("+".join(dict.fromkeys(packs)) or LANGS), (tags if packs else [])
-
-
-def _tesseract(img, lang: str | None = None) -> tuple[str, float, float]:
-    """(text, mean word confidence, word coverage) of a PIL image; coverage = the summed word-box areas / the image area."""
-    import pytesseract
-
-    d = pytesseract.image_to_data(img, lang=lang or LANGS, output_type=pytesseract.Output.DICT, timeout=TESSERACT_TIMEOUT)
-    lines: dict = {}
-    confs, area = [], 0
-    for i, w in enumerate(d["text"]):
-        if w.strip() and float(d["conf"][i]) >= 0:
-            area += int(d["width"][i]) * int(d["height"][i])
-            lines.setdefault((d["block_num"][i], d["par_num"][i], d["line_num"][i]), []).append(w)
-            confs.append(float(d["conf"][i]))
-    return "\n".join(" ".join(ws) for ws in lines.values()), (sum(confs) / len(confs) if confs else 0.0), area / max(1, img.width * img.height)
-
-
-def _png(img, max_side: int = 0) -> bytes:
-    img = img.copy()
-    img.thumbnail((max_side or MAX_SIDE,) * 2)
-    if img.mode not in ("RGB", "RGBA", "L"):
-        img = img.convert("RGB")
+    img = img.convert("RGB")
+    if not native and max(img.size) > MAX_SIDE:
+        img.thumbnail((MAX_SIDE, MAX_SIDE), Image.LANCZOS)
     out = io.BytesIO()
     img.save(out, "PNG")
     return out.getvalue()
 
 
-def tesseract_result(img, langs=None) -> tuple[str, float, str, float]:
-    """(text, confidence, how, word coverage) of Tesseract alone. Never raises."""
+def _why(e: Exception) -> str:
+    return f"{type(e).__name__}{f' {e.code}' if isinstance(e, urllib.error.HTTPError) else ''}"
+
+
+def ocr_text(img, role: str = "ocr", native: bool = False) -> tuple[str, bool]:
+    """(text, truncated) of a PIL image through the profile of `role`; raises on failure (callers note it)."""
+    return remote_ocr(_png(img, native), role)
+
+
+def frame_text(img) -> str:
+    """The text of one video frame: the `ocr-frames` profile when the job has one, else its `ocr` profile; "" when neither."""
+    role = "ocr-frames" if enabled("ocr-frames") else "ocr"
+    return ocr_text(img, role)[0] if enabled(role) else ""
+
+
+# ---- the router ---------------------------------------------------------------------------------------------------
+
+def count_words(text: str) -> int:
+    """Words of three or more letters in `text` after stripping markup (tags, link targets)."""
+    return len(re.findall(r"[A-Za-z]{3,}", re.sub(r"<[^>]*>|\]\([^)]*\)", " ", text)))
+
+
+def pick_route(img, o: dict, notes: list) -> tuple[str, int | None]:
+    """("text" | "image", word count). Without an `ocr-route` profile every page is a text page; a failed read is one too (a wrong "image" loses the page's text), with a note."""
+    if not enabled("ocr-route"):
+        return "text", None
     try:
-        text, conf, cover = _tesseract(img, langs[0] if langs else None)
-        return text, conf, f"tesseract (conf {conf:.0f})", cover
-    except Exception as e:  # noqa: BLE001  no binary, timeout, bad image
-        return "", 0.0, f"tesseract failed: {type(e).__name__}", 0.0
+        n = count_words(ocr_text(img, "ocr-route", native=True)[0])
+    except Exception as e:  # noqa: BLE001  RateLimited is a BaseException: it fails the job
+        notes.append(f"route read failed ({_why(e)}): text route")
+        return "text", None
+    return ("text" if n >= int(o["router_min_words"]) else "image"), n
 
 
-def poor_fallback(img, text: str, conf: float, how: str, langs=None) -> tuple[str, float | None, str, str]:
-    """(text, confidence, engine, how): Tesseract's result, or the remote sidecar's when it is below the thresholds. Never raises."""
-    if (conf >= MIN_CONF and len(text.strip()) >= MIN_CHARS) or not enabled():
-        return text, conf, "tesseract", how  # without a sidecar the Tesseract result is used whatever its confidence, and the note shows it
+# ---- orientation --------------------------------------------------------------------------------------------------
+
+ORIENT_MODEL = "/models/PP-LCNet_x1_0_doc_ori"  # baked into the image at a pinned revision; no download at runtime
+ORIENT_TIMEOUT = 120  # seconds per answer (the first includes loading paddle)
+ORIENT_CMD = [sys.executable, "-m", "cadmus_parser_server.orient_worker"]  # + the model directory
+_worker = None  # the classifier process (orient_worker), started on first use; False = unavailable or failed: no retry in this process
+_worker_lock = threading.Lock()
+
+
+def _ask(proc, line: str) -> dict:
+    """One request/answer with the worker, with a deadline; raises on any failure."""
+    proc.stdin.write(line + "\n")
+    proc.stdin.flush()
+    if not select.select([proc.stdout], [], [], ORIENT_TIMEOUT)[0]:
+        raise TimeoutError("orientation worker")
+    if not (ans := proc.stdout.readline()):
+        raise EOFError("orientation worker exited")
+    return json.loads(ans)
+
+
+def _classify(img) -> tuple[int, float] | None:
+    """(angle, score) from the classifier process, None when the image has no classifier (no weights, no paddlex). Raises on failure (the worker is then not used again)."""
+    global _worker
+    with _worker_lock:
+        if _worker is False or (_worker is None and not os.path.isdir(ORIENT_MODEL)):
+            return None
+        try:
+            if _worker is None:
+                # paddle must not share a process with onnxruntime (markitdown imports it): a child of its own, same venv
+                _worker = subprocess.Popen([*ORIENT_CMD, ORIENT_MODEL], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                           stderr=subprocess.DEVNULL, text=True)
+                if not select.select([_worker.stdout], [], [], ORIENT_TIMEOUT)[0] or not _worker.stdout.readline():
+                    raise RuntimeError("orientation worker did not start")
+            with tempfile.NamedTemporaryFile(suffix=".png") as f:
+                img.convert("RGB").save(f, "PNG")
+                f.flush()
+                a = _ask(_worker, json.dumps({"path": f.name}))
+            return int(a["angle"]), float(a["score"])
+        except Exception:
+            if _worker:
+                _worker.kill()
+            _worker = False
+            raise
+
+
+def orientation(img, o: dict, notes: list) -> int:
+    """Degrees (0, 90, 180, 270) to rotate counter-clockwise (PIL `rotate`) to make the page upright, from PP-LCNet_x1_0_doc_ori (CPU, its own process); 0 when the image has
+    no classifier, it is unsure (score < orient_min_score) or fails (a note)."""
     try:
-        return remote_ocr(_png(img), tags=langs[1] if langs else None), None, "remote", "remote"
-    except Exception as e:  # noqa: BLE001
-        return text, conf, "tesseract", f"{how}, remote failed: {type(e).__name__}{f' {e.code}' if isinstance(e, urllib.error.HTTPError) else ''}"
+        r = _classify(img)
+    except Exception as e:  # noqa: BLE001  never a failed page
+        notes.append(f"orientation failed ({type(e).__name__}): crops not rotated")
+        return 0
+    return r[0] if r and r[1] >= float(o["orient_min_score"]) and r[0] in (90, 180, 270) else 0
 
 
-def ocr_engine(img, langs=None) -> tuple[str, float | None, str, str]:
-    """(text, confidence, engine, how) of a PIL image: Tesseract, or the sidecar when Tesseract is below the thresholds. `engine` is "tesseract" | "remote" | "skipped";
-    confidence is Tesseract's mean word confidence, None for remote. `langs` = resolve_langs(...). Never raises for OCR failures."""
-    from PIL import Image
+# ---- the page -----------------------------------------------------------------------------------------------------
 
-    if img.width * img.height > Image.MAX_IMAGE_PIXELS:
-        return "", None, "skipped", "skipped: image too large"
-    return poor_fallback(img, *tesseract_result(img, langs)[:3], langs)
-
-
-PAGE_DEFAULTS = {"min_text_chars": 200, "max_side": MAX_SIDE, "score_min": 0.3, "min_side": 64, "min_area_frac": 0.01, "max_figures": 30, "workers": 4,
-                "text_cover": 0.01, "min_object_cover": 0.9, "min_stddev": 2.0}
+PAGE_DEFAULTS = {"max_side": MAX_SIDE, "score_min": 0.3, "min_side": 64, "min_area_frac": 0.01, "max_figures": 30, "workers": 4, "min_object_cover": 0.9, "min_stddev": 2.0,
+                 "router_min_words": 20, "orient_min_score": 0.6, "max_black_frac": 0.95, "dark": 16}
 
 
 def _kept_pictures(boxes: list, scale: tuple, size: tuple, o: dict) -> list:
@@ -125,39 +160,69 @@ def _kept_pictures(boxes: list, scale: tuple, size: tuple, o: dict) -> list:
     return out[:int(o["max_figures"])]
 
 
-def ocr_page(img, o: dict, langs, out_dir: str, prefix: str = "page-0001", want_layout: bool = False, dominant: bool = False) -> dict:
-    """Everything for one page image: Tesseract (also the gate), the layout chain when `want_layout` (the job asked for `layout`) and Tesseract found at least `min_text_chars`
-    (a page with less is a picture, or has a little text: with `dominant`, a PDF page that is one big image, it gets a tier "A" | "B" | "C" from the text volume and word coverage,
-    and the caller makes the full-page figure for A and B; docs/plans/page-images.md), the text (the answering profile's markdown for a `full` one, else Tesseract's or the remote OCR's), and the figure crops
-    (`member-NNNN.png`) and table files (`member-tNNNN.md`) in `out_dir`, cut from the full-resolution image. `prefix` names the members (`<prefix>/fig-1.png`).
-    Returns {tier, text_chars, word_cover, text, how, notes, full, profile, engine, max_figure_members, figures: [{file, member, bbox, score}], tables: [{file, member, bbox}]}. Never raises for OCR or layout failures."""
+def black_fraction(crop, dark: int) -> float:
+    h = crop.convert("L").histogram()
+    return sum(h[:dark]) / max(1, crop.width * crop.height)
+
+
+def ocr_page(img, o: dict, out_dir: str, prefix: str = "page-0001", want_layout: bool = False) -> dict:
+    """Everything for one page image: the router, then on the text route LightOn's text and the layout chain (in parallel), on the image route the `layout-image` chain only; the text
+    (the answering profile's markdown for a `full` one, else the OCR text followed by the figure links in reading order), and the figure crops (`member-NNNN.png`, rotated upright by
+    the page's orientation) and table files (`member-tNNNN.md`) in `out_dir`, cut from the full-resolution image. A box whose crop is almost all black is a redaction: no file,
+    no link, recorded in `redactions`. `want_layout`: the job may have layout (false for the crops of an earlier page). `prefix` names the members (`<prefix>/fig-1.png`).
+    Returns {route, words, text, how, notes, full, profile, engine, max_figure_members, ocr_failed, layout_failed, figures: [{file, member, bbox, score}], redactions: [{bbox, score}],
+    tables: [{file, member, bbox}], size}. Never raises for OCR or layout failures."""
     from PIL import Image
 
     o = {**PAGE_DEFAULTS, **o}
-    r = {"tier": None, "text_chars": 0, "word_cover": 0.0, "text": "", "how": "", "notes": [], "full": False, "profile": None, "engine": None, "max_figure_members": None, "figures": [], "tables": [], "size": [img.width, img.height]}
+    r = {"route": "text", "words": None, "text": "", "how": "", "notes": [], "full": False, "profile": None, "engine": None, "max_figure_members": None, "ocr_failed": False,
+         "layout_failed": False, "figures": [], "redactions": [], "tables": [], "size": [img.width, img.height]}
     if img.width * img.height > Image.MAX_IMAGE_PIXELS:
         return {**r, "how": "skipped: image too large"}
-    text, conf, how, cover = tesseract_result(img, langs)
-    r["text_chars"], r["word_cover"] = len(text.strip()), cover
-    if dominant:
-        r["tier"] = "C" if r["text_chars"] >= int(o["min_text_chars"]) else "A" if cover <= float(o["text_cover"]) else "B"
-    ans = None
-    if want_layout and layout.enabled() and r["text_chars"] >= int(o["min_text_chars"]):  # tier A and B never reach layout
-        ans, r["profile"], notes = layout.detect(_png(img, int(o["max_side"])), langs[1] if langs else [])
-        r["notes"] += notes
+    r["route"], r["words"] = pick_route(img, o, r["notes"])
+    kind = "layout" if r["route"] == "text" else "layout-image"
+    want_text = r["route"] == "text" and enabled("ocr")
+    want_boxes = want_layout and layout.enabled(kind)
+    if r["route"] == "image":
+        r["notes"].append("image page: no text")
+    text, ans = "", None
+    with ThreadPoolExecutor(2) as ex:  # two independent upstreams
+        f_text = ex.submit(ocr_text, img) if want_text else None
+        f_boxes = ex.submit(layout.detect, _png(img), kind) if want_boxes else None
+        if f_text:
+            try:
+                text, truncated = f_text.result()
+                text = re.sub(r"[ \t]*!\[[^\]]*\]\(image_\d+\.\w+\)[ \t]*\n?", "", text)  # LightOn's own image placeholders point at nothing: our figure links follow the text
+                if truncated:
+                    r["notes"].append("ocr: page truncated at max_tokens")
+            except Exception as e:  # noqa: BLE001  RateLimited is a BaseException: it propagates
+                r["ocr_failed"] = True
+                r["notes"].append(f"ocr failed ({_why(e)}): page text empty")
+        if f_boxes:
+            ans, r["profile"], notes = f_boxes.result()
+            r["notes"] += notes
+            r["layout_failed"] = ans is None
+    r["how"] = "remote" if want_text else r["route"] + " route"
+    r["text"] = text
     if ans is None:
-        r["text"], _, r["engine"], r["how"] = poor_fallback(img, text, conf, how, langs)
         return r
     r["engine"], r["max_figure_members"], r["full"] = ans.get("engine"), ans.get("max_figure_members"), bool(ans.get("full"))
     scale = (img.width / ans["width"], img.height / ans["height"])
     os.makedirs(out_dir, exist_ok=True)
     figs, md = _kept_pictures(ans["boxes"], scale, img.size, o), []
-    for k, (b, bb) in enumerate(figs, 1):
-        path = os.path.join(out_dir, f"member-{k:04d}.png")
+    angle = orientation(img, o, r["notes"]) if figs else 0
+    links = {}
+    for b, bb in figs:
         crop = img.crop(bb)
+        if black_fraction(crop, int(o["dark"])) >= float(o["max_black_frac"]):
+            r["redactions"].append({"bbox": list(bb), "score": b.get("score")})
+            continue
+        k = len(r["figures"]) + 1
+        path = os.path.join(out_dir, f"member-{k:04d}.png")
+        crop = crop.rotate(angle, expand=True) if angle else crop
         crop.convert("RGBA" if crop.mode in ("RGBA", "LA", "P") else "RGB").save(path, "PNG")
         r["figures"].append({"file": path, "member": f"{prefix}/fig-{k}.png", "bbox": list(bb), "score": b.get("score"), "link": f"![]({prefix}/fig-{k}.png)"})
-    links = {id(b): f["link"] for (b, _), f in zip(figs, r["figures"])}
+        links[id(b)] = r["figures"][-1]
     for b in ans["boxes"]:
         if b.get("label") == "table":  # recorded always; a member only when the answering profile gave its markdown (`full`)
             j, bb = len(r["tables"]) + 1, [round(v * s) for v, s in zip(b["bbox"], (scale[0], scale[1], scale[0], scale[1]))]
@@ -167,10 +232,11 @@ def ocr_page(img, o: dict, langs, out_dir: str, prefix: str = "page-0001", want_
                 with open(t["file"], "w") as f:
                     f.write(b["markdown"])
             r["tables"].append(t)
-        if r["full"] and (m := links.get(id(b)) or b.get("markdown")):
+        if r["full"] and (m := links[id(b)]["link"] if id(b) in links else b.get("markdown")):
             md.append(m)
-    if r["full"] and md:  # the answering profile did the OCR: Tesseract's text (and the remote OCR) is not used for this page
+    if r["full"] and md:  # the answering profile did the OCR: the remote OCR text is not used for this page
         r["text"], r["how"] = "\n\n".join(md), f"layout {r['profile']} (full)"
-    else:
-        r["text"], _, _, r["how"] = poor_fallback(img, text, conf, how, langs)
+    elif r["figures"]:  # the OCR text has no positions: the links follow it, in reading order
+        order = sorted(r["figures"], key=lambda f: (f["bbox"][1], f["bbox"][0]))
+        r["text"] = "\n\n".join(x for x in (text.strip(), *(f["link"] for f in order)) if x)
     return r

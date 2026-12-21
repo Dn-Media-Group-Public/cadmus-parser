@@ -1,5 +1,20 @@
 # Changes and migration
 
+## MinerU + LightOn OCR (breaking: Tesseract is gone)
+
+See also: [Plan: MinerU + LightOn OCR](implemented-plans/ocr-models.md).
+
+- Removed: Tesseract, `pytesseract`, the `tesseract-ocr*` packages of the ready-made image, and `CADMUS_OCR_LANGS`, `CADMUS_OCR_DEFAULT_LANGS`, `CADMUS_OCR_MIN_CONF`, `CADMUS_OCR_TESSERACT_TIMEOUT`. A job without an `ocr`
+  profile now gets **no OCR text** (it used to get Tesseract's); a failed OCR call leaves the page text empty (`ocr_failed` in `pages.json`) instead of keeping Tesseract's text.
+- Removed: the OCR tiers A/B/C, `text_cover`, `min_text_chars` (the option; `CADMUS_OCR_MIN_CHARS` stays, as the PDF text-layer threshold) and the full-page figure of a scan; `pages.json` lost `tier`, `text_chars`, `word_cover` and has
+  `route`, `words`, `ocr_failed`, `layout_failed`. The layout gate (Tesseract >= `min_text_chars`) is gone: layout runs for every page when asked.
+- Ignored: `options["ocr"]["langs"]` (one note); the parser no longer sends `X-Language`. `CADMUS_OCR_MAX_SIDE` defaults to 2048 (was 2000).
+- New: features `ocr-route`, `ocr-frames`, `layout-image` (own sidecar instances: `CADMUS_OCR_ROUTE_PROFILES`, `CADMUS_OCR_FRAMES_PROFILES`, `CADMUS_LAYOUT_IMAGE_PROFILES`, networks `parse-ocr-route`, `parse-ocr-frames`, `parse-layout-image`
+  in the stack file); layout engine `mineru`; ocr profile fields `prompt: ""` (verbatim, no text part) and `max_tokens`, response header `X-Truncated`; `options["page-ocr"]` `router_min_words`, `orient_min_score`, `max_black_frac`;
+  redactions recorded as `kind: "redaction"` (figures.json, pages.json); crops rotated by the page orientation when the classifier is installed. Pages end with the figure links after the OCR text.
+- New (optional): in-stack vLLM serving containers `CADMUS_SERVE_{LIGHTON,MINERU,ROUTE,GRANITE}`, `CADMUS_SERVE_IMAGE`, `CADMUS_SERVE_PLACEMENT`, `CADMUS_SERVE_<NAME>_ARGS`; the parser image now carries PaddleX and the orientation weights (+0.8 GB); the `openai-vlm` doctags parser accepts `<doc>`/`<ocr>` answers (granite-docling).
+- `frame-ocr` entries have `conf: null` and `engine: "remote"`; a job with only `ocr-frames` runs it.
+
 ## Thin sidecars
 
 See also: [Plan: Thin sidecars](implemented-plans/thin-sidecars.md).

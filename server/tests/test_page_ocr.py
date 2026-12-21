@@ -1,5 +1,5 @@
-"""Figure extraction (docs/implemented-plans/figure-extraction.md): languages, the layout chain client, `ocr_page` (gate, filtering, crops, full profiles) and the page units
-end to end through the worker (Tesseract and the sidecars are faked)."""
+"""Figure extraction (docs/implemented-plans/ocr-models.md): the layout chain client, the router, `ocr_page` (filtering, crops, redactions, full profiles) and the page units
+end to end through the worker (the sidecars are faked)."""
 
 import io
 import json
@@ -15,7 +15,7 @@ from PIL import Image
 from cadmus_parser_server import layout, ocr, page_ocr, parse, processors, worker
 from conftest import MemSink
 
-TEXT = "word " * 60  # 300 characters: over the gate
+TEXT = "word " * 60  # 60 words: a text page for the router
 
 
 def png_bytes(w=400, h=300, colour="white") -> bytes:
@@ -24,15 +24,33 @@ def png_bytes(w=400, h=300, colour="white") -> bytes:
     return b.getvalue()
 
 
+REMOTE = {"ocr": TEXT, "ocr-route": TEXT}  # what each OCR role answers; an Exception is raised
+
+
 @pytest.fixture(autouse=True)
-def fake_tesseract(monkeypatch):
-    monkeypatch.setattr(ocr, "_tesseract", lambda img, lang=None: (TEXT, 95.0, 0.3))
-    monkeypatch.delenv("CADMUS_OCR_URL", raising=False)
-    monkeypatch.delenv("CADMUS_LAYOUT_CHAIN", raising=False)
+def fake_remote(monkeypatch):
+    REMOTE.update({"ocr": TEXT, "ocr-route": TEXT})
+    monkeypatch.setattr(ocr, "ORIENT_MODEL", "/nonexistent")  # a parser image has the real classifier: the tests rotate only through a patched `_classify`
+    monkeypatch.setattr(ocr, "_worker", None)
+    monkeypatch.setenv("CADMUS_OCR_URL", "http://ocr")
+    monkeypatch.setenv("CADMUS_OCR_TOKEN", "t")
+    for v in ("CADMUS_OCR_ROUTE_URL", "CADMUS_LAYOUT_CHAIN", "CADMUS_LAYOUT_IMAGE_CHAIN"):
+        monkeypatch.delenv(v, raising=False)
+
+    def remote(img, role="ocr", ct="image/png"):
+        if isinstance(REMOTE[role], Exception):
+            raise REMOTE[role]
+        return REMOTE[role], False
+    monkeypatch.setattr(ocr, "remote_ocr", remote)
 
 
-def chain(monkeypatch, *names):
-    monkeypatch.setenv("CADMUS_LAYOUT_CHAIN", json.dumps([{"name": n, "url": "http://x", "token": "t"} for n in names]))
+def route(monkeypatch):
+    monkeypatch.setenv("CADMUS_OCR_ROUTE_URL", "http://route")
+    monkeypatch.setenv("CADMUS_OCR_ROUTE_TOKEN", "t")
+
+
+def chain(monkeypatch, *names, var="CADMUS_LAYOUT_CHAIN"):
+    monkeypatch.setenv(var, json.dumps([{"name": n, "url": "http://x", "token": "t"} for n in names]))
 
 
 def answer(boxes, below=0.5, **kw):
@@ -43,32 +61,18 @@ def pic(x0, y0, x1, y1, score=0.9, label="picture"):
     return {"label": label, "bbox": [x0, y0, x1, y1], "score": score}
 
 
-# ---- languages ----------------------------------------------------------------------------------------------------
-
-def test_languages_selected_default_and_dropped(monkeypatch):
-    monkeypatch.setattr(ocr, "LANGS", "nor+eng+deu")
-    monkeypatch.setattr(ocr, "DEFAULT_LANGS", "")
-    n = []
-    assert ocr.resolve_langs(None) == ("nor+eng+deu", [])  # nothing set: everything installed, no hint
-    assert ocr.resolve_langs(["nb", "en", "nn"]) == ("nor+eng", ["nb", "en", "nn"])
-    assert ocr.resolve_langs(["fr", "xx", "de"], n.append) == ("deu", ["de"]) and len(n) == 2  # fra not installed, xx unknown
-    assert ocr.resolve_langs(["fr"], n.append) == ("nor+eng+deu", [])  # nothing left: as if unset
-    monkeypatch.setattr(ocr, "DEFAULT_LANGS", "nb,en")
-    assert ocr.resolve_langs(None) == ("nor+eng", ["nb", "en"]) and ocr.resolve_langs(["de"]) == ("deu", ["de"])  # the job overrides the default
-
-
 # ---- the chain ------------------------------------------------------------------------------------------------------
 
 def test_escalation_unsure_empty_and_failed_and_last_stands(monkeypatch):
     chain(monkeypatch, "cheap", "docling", "vlm")
     def run(answers):
         it = iter(answers)
-        def fake(entry, png, langs):
+        def fake(entry, png):
             a = next(it)
             if isinstance(a, Exception):
                 raise a
             return a
-        return layout.detect(b"png", [], fake)
+        return layout.detect(b"png", "layout", fake)
     good = answer([pic(0, 0, 10, 10, 0.9)])
     a, name, notes = run([good])
     assert name == "cheap" and notes == ["layout cheap"]
@@ -88,8 +92,8 @@ def test_escalation_unsure_empty_and_failed_and_last_stands(monkeypatch):
 
 def page(monkeypatch, tmp_path, ans, img=None, want=True, **o):
     chain(monkeypatch, "cheap")
-    monkeypatch.setattr(layout, "call", lambda entry, png, langs: ans)
-    return ocr.ocr_page(img or Image.new("RGB", (800, 600), "white"), o, None, str(tmp_path), "page-0003", want)
+    monkeypatch.setattr(layout, "call", lambda entry, png: ans)
+    return ocr.ocr_page(img or Image.new("RGB", (800, 600), "white"), o, str(tmp_path), "page-0003", want)
 
 
 def test_crops_are_cut_at_full_resolution_and_filtered(monkeypatch, tmp_path):
@@ -101,26 +105,71 @@ def test_crops_are_cut_at_full_resolution_and_filtered(monkeypatch, tmp_path):
     assert [f["bbox"] for f in r["figures"]] == [[80, 60, 480, 360], [600, 400, 798, 598]] and [f["member"] for f in r["figures"]] == ["page-0003/fig-1.png", "page-0003/fig-2.png"]
     assert Image.open(r["figures"][0]["file"]).size == (400, 300) and os.path.basename(r["figures"][0]["file"]) == "member-0001.png"
     assert r["tables"] == [{"file": None, "member": None, "bbox": [0, 0, 800, 600], "score": 0.9}]  # recorded, not extracted
-    assert r["text"] == TEXT.strip() or r["text"] == TEXT  # a non-full profile never changes the text
+    assert r["text"] == TEXT.strip() + "\n\n![](page-0003/fig-1.png)\n\n![](page-0003/fig-2.png)"  # the OCR text, then the links in reading order (no positions in the text)
     r = page(monkeypatch, tmp_path, answer(boxes), max_figures=1)
     assert len(r["figures"]) == 1
 
 
-def test_gate_text_needed_and_layout_must_be_asked(monkeypatch, tmp_path):
-    monkeypatch.setattr(ocr, "_tesseract", lambda img, lang=None: ("a photo", 30.0, 0.0))
-    monkeypatch.setattr(layout, "call", lambda *a: pytest.fail("a page with (almost) no text is the caption's job"))
+def test_lighton_image_placeholders_are_dropped(monkeypatch, tmp_path):
+    REMOTE["ocr"] = "![image](image_1.png)\n\n**Title**\n"
+    assert ocr.ocr_page(Image.new("RGB", (100, 100)), {}, str(tmp_path))["text"].strip() == "**Title**"
+
+
+def test_layout_must_be_asked_and_failures_are_flagged_not_raised(monkeypatch, tmp_path):
     chain(monkeypatch, "cheap")
-    assert ocr.ocr_page(Image.new("RGB", (800, 600)), {}, None, str(tmp_path))["figures"] == []
-    monkeypatch.setattr(ocr, "_tesseract", lambda img, lang=None: (TEXT, 95.0, 0.3))
-    r = ocr.ocr_page(Image.new("RGB", (800, 600)), {}, None, str(tmp_path), want_layout=False)  # `layout` not asked
-    assert r["figures"] == [] and r["profile"] is None
+    monkeypatch.setattr(layout, "call", lambda *a: pytest.fail("layout was not asked"))
+    r = ocr.ocr_page(Image.new("RGB", (800, 600)), {}, str(tmp_path), want_layout=False)
+    assert r["figures"] == [] and r["profile"] is None and r["text"] == TEXT and not r["layout_failed"]
+    monkeypatch.setattr(layout, "call", lambda *a: (_ for _ in ()).throw(OSError("down")))
+    REMOTE["ocr"] = TimeoutError()
+    r = ocr.ocr_page(Image.new("RGB", (800, 600)), {}, str(tmp_path), want_layout=True)
+    assert r["text"] == "" and r["ocr_failed"] and r["layout_failed"] and r["figures"] == []
+    assert "ocr failed (TimeoutError): page text empty" in r["notes"] and "layout cheap failed (OSError)" in r["notes"]
+
+
+def test_router_text_route_image_route_and_failure(monkeypatch, tmp_path):
+    chain(monkeypatch, "mineru")
+    chain(monkeypatch, "granite", var="CADMUS_LAYOUT_IMAGE_CHAIN")
+    used = []
+    monkeypatch.setattr(layout, "call", lambda entry, png: used.append(entry["name"]) or answer([pic(40, 30, 240, 180)]))
+    img = Image.new("RGB", (800, 600), "white")
+    r = ocr.ocr_page(img, {}, str(tmp_path), want_layout=True)  # no router configured: every page is a text page
+    assert (r["route"], r["words"], used) == ("text", None, ["mineru"])
+    route(monkeypatch)
+    REMOTE["ocr-route"], used[:] = "Bates 12 ![](x.png) <b>few</b> words here", []
+    r = ocr.ocr_page(img, {}, str(tmp_path), want_layout=True)  # 4 words under the default 20: an image page
+    assert (r["route"], r["words"], used, r["text"].startswith("![]")) == ("image", 4, ["granite"], True) and "image page: no text" in r["notes"]
+    assert "ocr failed" not in " ".join(r["notes"]) and r["how"] == "image route"
+    REMOTE["ocr"] = AssertionError("the image route never calls LightOn")  # raised inside a text-route call it would be noted as `ocr failed`
+    assert not ocr.ocr_page(img, {}, str(tmp_path), want_layout=True)["ocr_failed"]
+    REMOTE["ocr"], used[:] = TEXT, []
+    assert ocr.ocr_page(img, {"router_min_words": 4}, str(tmp_path), want_layout=True)["route"] == "text"  # threshold is an option
+    REMOTE["ocr-route"], used[:] = TimeoutError(), []
+    r = ocr.ocr_page(img, {}, str(tmp_path), want_layout=True)  # a failed read: the text route, noted
+    assert r["route"] == "text" and used == ["mineru"] and "route read failed (TimeoutError): text route" in r["notes"]
+
+
+def test_black_crops_are_redactions_not_figures_and_crops_are_rotated_upright(monkeypatch, tmp_path):
+    img = Image.new("RGB", (800, 600), "white")
+    img.paste((0, 0, 0), (80, 60, 480, 360))  # the first box is solid black
+    r = page(monkeypatch, tmp_path, answer([pic(40, 30, 240, 180), pic(300, 200, 399, 299)]), img)
+    assert r["redactions"] == [{"bbox": [80, 60, 480, 360], "score": 0.9}] and [f["member"] for f in r["figures"]] == ["page-0003/fig-1.png"]  # numbered without the gap
+    assert not os.path.exists(os.path.join(tmp_path, "member-0002.png")) and "fig-2" not in r["text"]
+    monkeypatch.setattr(ocr, "_classify", lambda img: (90, 0.9))
+    r = page(monkeypatch, tmp_path, answer([pic(300, 200, 399, 299)]), img)
+    assert r["figures"][0]["bbox"] == [600, 400, 798, 598] and Image.open(r["figures"][0]["file"]).size == (198, 198)
+    img2 = Image.new("RGB", (800, 600), "white")
+    r = page(monkeypatch, tmp_path, answer([pic(40, 30, 240, 180)]), img2)
+    assert Image.open(r["figures"][0]["file"]).size == (300, 400)  # 400x300 crop turned 90 degrees
+    monkeypatch.setattr(ocr, "_classify", lambda img: (90, 0.3))
+    assert Image.open(page(monkeypatch, tmp_path, answer([pic(40, 30, 240, 180)]), img2)["figures"][0]["file"]).size == (400, 300)  # unsure: not rotated
+    monkeypatch.setattr(ocr, "_classify", lambda img: 1 / 0)
+    r = page(monkeypatch, tmp_path, answer([pic(40, 30, 240, 180)]), img2)
+    assert Image.open(r["figures"][0]["file"]).size == (400, 300) and "orientation failed (ZeroDivisionError): crops not rotated" in r["notes"]
 
 
 def test_full_profile_replaces_ocr_text_and_makes_a_table_member(monkeypatch, tmp_path):
-    monkeypatch.setenv("CADMUS_OCR_URL", "http://ocr")
-    monkeypatch.setenv("CADMUS_OCR_TOKEN", "t")
-    monkeypatch.setattr(ocr, "_tesseract", lambda img, lang=None: (TEXT, 10.0, 0.3))  # poor: the remote OCR would run
-    monkeypatch.setattr(ocr, "remote_ocr", lambda *a, **k: pytest.fail("a full profile did the OCR"))
+    monkeypatch.setattr(ocr, "remote_ocr", lambda *a, **k: ("remote text", False))  # LightOn's text is not used when a full profile did the OCR
     boxes = [{**pic(0, 0, 400, 30, 1.0, "title"), "markdown": "# Heading"}, pic(40, 40, 240, 200), {**pic(0, 210, 400, 290, 1.0, "table"), "markdown": "| a |\n|---|\n| 1 |"},
              {**pic(0, 295, 400, 300, 1.0, "text"), "markdown": "Closing."}]
     r = page(monkeypatch, tmp_path, answer(boxes, full=True))
@@ -163,7 +212,7 @@ def test_scanned_pdf_pages_become_units_and_figures_members_in_page_order(monkey
     chain(monkeypatch, "cheap")
     seen = []
 
-    def fake(entry, png, langs):
+    def fake(entry, png):
         seen.append(Image.open(io.BytesIO(png)).size)
         return answer([pic(50, 20, 250, 150)], width=400, height=200)
     monkeypatch.setattr(layout, "call", fake)
@@ -181,7 +230,7 @@ def test_scanned_pdf_pages_become_units_and_figures_members_in_page_order(monkey
         (2, "page-0002/fig-1.png", [50, 20, 250, 150], [400, 200], "cheap", "yolo-onnx"), (3, "page-0003/fig-1.png", [50, 20, 250, 150], [400, 200], "cheap", "yolo-onnx")]
     assert "original/d.pdf.d/page-0002/fig-1.png" in s.files  # `members` keeps the crop, not the page
     assert not any(k.endswith("page-0002.png") or "page-0002.json" in k for k in s.files)
-    assert "d.pdf: page 2: layout cheap" in s.notes and "d.pdf: page 2 ocr tesseract (conf 95)" in s.notes
+    assert "d.pdf: page 2: layout cheap" in s.notes and "d.pdf: page 2 ocr remote" in s.notes
 
 
 def test_no_layout_chain_or_not_asked_leaves_the_pdf_output_as_it_was(monkeypatch):
@@ -209,7 +258,7 @@ def test_max_figure_members_caps_the_file_in_page_order(monkeypatch):
     monkeypatch.setattr(extract, "file_to_markdown", lambda *a: "md")
     monkeypatch.setattr(ocr, "DPI", 144)
     chain(monkeypatch, "cheap")
-    monkeypatch.setattr(layout, "call", lambda e, p, l: answer([pic(50, 20, 250, 150), pic(260, 20, 390, 150)], width=400, height=200, max_figure_members=3))
+    monkeypatch.setattr(layout, "call", lambda e, p: answer([pic(50, 20, 250, 150), pic(260, 20, 390, 150)], width=400, height=200, max_figure_members=3))
     s = run_tree({"d.pdf": make_pdf(3)}, features=["layout"])
     figs = json.loads(s.files["figures/d.pdf/figures.json"])
     assert [f["member"] for f in figs if f["member"]] == ["page-0001/fig-1.png", "page-0001/fig-2.png", "page-0002/fig-1.png"]  # the first three, whatever thread ran first
@@ -222,7 +271,7 @@ def test_image_is_page_one_and_a_crop_does_not_go_through_layout_again(monkeypat
     chain(monkeypatch, "cheap")
     calls = []
 
-    def fake(entry, png, langs):
+    def fake(entry, png):
         calls.append(1)
         return answer([pic(40, 30, 240, 180)])
     monkeypatch.setattr(layout, "call", fake)
@@ -238,7 +287,7 @@ def test_image_is_page_one_and_a_crop_does_not_go_through_layout_again(monkeypat
     monkeypatch.setattr(metadata, "extract_metadata", lambda *a, **k: {})
     procs = processors.order(processors.load())  # the installed chain: `members` runs before media-markdown claims the crop
     worker.Runner(s, procs, {}, ["layout"], f"{d}/work").run_tree(f"{d}/in/tree/p.png".rsplit("/", 1)[0])
-    assert "parsed/p.png.d/page-0001/fig-1.png.md" in s.files  # the crop went through media-markdown (OCR with 300 characters: over the gate)
+    assert "parsed/p.png.d/page-0001/fig-1.png.md" in s.files  # the crop went through media-markdown (OCR)
     assert len(calls) == 1  # the crop was recursed as `page-0001/fig-1.png` and media-markdown skipped layout for it
     assert "figures/p.png/figures.json" in s.files and "original/p.png.d/page-0001/fig-1.png" in s.files
     shutil.rmtree(d, ignore_errors=True)
@@ -270,12 +319,12 @@ def noisy(w=60, h=40, seed=1):
     return img
 
 
-def pdf_run(monkeypatch, pdf, text="", tess=("", 0.0, 0.0), **kw):
+def pdf_run(monkeypatch, pdf, text="", ocr_text="", **kw):
     pdfium = pytest.importorskip("pypdfium2")
     monkeypatch.setattr(pdfium.PdfTextPage, "get_text_range", lambda self, *a, **k: text)
     from cadmus_parser_server import extract
     monkeypatch.setattr(extract, "file_to_markdown", lambda *a: "md")
-    monkeypatch.setattr(ocr, "_tesseract", lambda img, lang=None: tess)
+    REMOTE["ocr"] = ocr_text
     return run_tree({"d.pdf": pdf}, **kw)
 
 
@@ -283,32 +332,37 @@ def pages_json(s):
     return json.loads(s.files["images/d.pdf/pages.json"])
 
 
-def test_scan_without_text_is_a_full_page_figure_from_the_object(monkeypatch):
-    s = pdf_run(monkeypatch, image_pdf([(noisy(80, 40), (0, 0, 200, 100))]))
-    assert Image.open(io.BytesIO(s.files["original/d.pdf.d/page-0001/fig-1.png"])).size == (80, 40)  # native resolution, not the render
+def test_scan_has_no_tier_or_full_page_figure_the_router_and_layout_decide(monkeypatch):
+    route(monkeypatch)
+    chain(monkeypatch, "granite", var="CADMUS_LAYOUT_IMAGE_CHAIN")
+    monkeypatch.setattr(ocr, "DPI", 144)
+    monkeypatch.setattr(layout, "call", lambda e, p: answer([pic(0, 0, 400, 200)], width=400, height=200))
+    REMOTE["ocr-route"] = "Bates 1"  # a photo page: the image route
+    s = pdf_run(monkeypatch, image_pdf([(noisy(80, 40), (0, 0, 200, 100))]), features=["layout-image"])
     (p,) = pages_json(s)
-    assert p["tier"] == "A" and p["candidates"] == [{"kind": "page", "member": "page-0001/fig-1.png", "skipped": None}]
+    assert (p["route"], p["words"], p["ocr_failed"], p["layout_failed"], p["candidates"]) == ("image", 1, False, False, []) and "tier" not in p
+    assert s.files["parsed/d.pdf.md"].decode().strip().endswith("![](page-0001/fig-1.png)")  # no text, the box as the figure
+    assert Image.open(io.BytesIO(s.files["original/d.pdf.d/page-0001/fig-1.png"])).size == (400, 200)  # cut from the render, not the embedded object
+    REMOTE["ocr-route"] = TEXT  # a text page: LightOn's text, and the chain `layout`, which is not configured: no figure
+    s = pdf_run(monkeypatch, image_pdf([(noisy(), (0, 0, 200, 100))]), ocr_text="Some caption", features=["layout-image"])
+    assert pages_json(s)[0]["route"] == "text" and "Some caption" in s.files["parsed/d.pdf.md"].decode() and not any(k.startswith("original/d.pdf.d/") for k in s.files)
+
+
+def test_redaction_is_recorded_without_file_or_link(monkeypatch):
+    chain(monkeypatch, "mineru")
+    monkeypatch.setattr(ocr, "DPI", 144)
+    monkeypatch.setattr(layout, "call", lambda e, p: answer([pic(0, 0, 400, 200)], width=400, height=200))
+    s = pdf_run(monkeypatch, image_pdf([(Image.new("RGB", (80, 40), "black"), (0, 0, 200, 100))]), ocr_text="Some text", features=["layout"])
+    assert not any(k.startswith("original/d.pdf.d/") for k in s.files) and "![](" not in s.files["parsed/d.pdf.md"].decode()
+    assert pages_json(s)[0]["candidates"] == [{"kind": "redaction", "member": None, "skipped": None, "bbox": [0, 0, 400, 200]}]
     (f,) = json.loads(s.files["figures/d.pdf/figures.json"])
-    assert f["label"] == "picture" and f["bbox"][:2] == [0, 0]
-
-
-def test_scan_with_a_caption_is_tier_b_and_text_rich_is_c_without_figure(monkeypatch):
-    s = pdf_run(monkeypatch, image_pdf([(noisy(), (0, 0, 200, 100))]), tess=("A caption", 90.0, 0.05))
-    assert pages_json(s)[0]["tier"] == "B" and "A caption" in s.files["parsed/d.pdf.md"].decode() and "original/d.pdf.d/page-0001/fig-1.png" in s.files
-    s = pdf_run(monkeypatch, image_pdf([(noisy(), (0, 0, 200, 100))]), tess=(TEXT, 95.0, 0.3))
-    assert pages_json(s)[0]["tier"] == "C" and not any(k.startswith("original/d.pdf.d/") for k in s.files)
+    assert f["kind"] == "redaction" and f["member"] is None and f["bbox"] == [0, 0, 400, 200]
 
 
 def test_ocr_scan_appends_to_the_text_layer(monkeypatch):
-    s = pdf_run(monkeypatch, image_pdf([(noisy(), (0, 0, 200, 100))]), text="layer text of the page, long enough", tess=("our ocr", 90.0, 0.05))
+    s = pdf_run(monkeypatch, image_pdf([(noisy(), (0, 0, 200, 100))]), text="layer text of the page, long enough", ocr_text="our ocr")
     md = s.files["parsed/d.pdf.md"].decode()
     assert md.index("layer text") < md.index("our ocr")
-
-
-def test_tiles_are_one_render_figure(monkeypatch):
-    s = pdf_run(monkeypatch, image_pdf([(noisy(40, 40, 1), (0, 0, 100, 100)), (noisy(40, 40, 2), (100, 0, 200, 100))]))
-    assert [k for k in s.files if k.startswith("original/d.pdf.d/")] == ["original/d.pdf.d/page-0001/fig-1.png"]  # no per-tile members
-    assert pages_json(s)[0]["candidates"][0]["kind"] == "page"
 
 
 def test_born_digital_small_images_are_extracted_filtered_and_deduped(monkeypatch):
@@ -319,7 +373,6 @@ def test_born_digital_small_images_are_extracted_filtered_and_deduped(monkeypatc
     assert s.files["parsed/d.pdf.md"] == b"md"  # markitdown stands: nothing was OCRed
     assert sorted(k for k in s.files if k.startswith("original/d.pdf.d/")) == ["original/d.pdf.d/page-0001/fig-1.png", "original/d.pdf.d/page-0001/fig-2.png"]
     assert sorted(c["skipped"] or "" for c in pages_json(s)[0]["candidates"]) == ["", "", "blank", "duplicate", "small"]
-    assert pages_json(s)[0]["tier"] is None
 
 
 def test_no_images_writes_nothing_and_the_cap_stops_with_a_note(monkeypatch):
@@ -333,9 +386,7 @@ def test_no_images_writes_nothing_and_the_cap_stops_with_a_note(monkeypatch):
 
 def test_thresholds_change_the_outcome(monkeypatch):
     pdf = image_pdf([(noisy(), (0, 0, 200, 100))])
-    assert pages_json(pdf_run(monkeypatch, pdf, tess=("x", 90.0, 0.05), options={"page-ocr": {"text_cover": 0.1}}))[0]["tier"] == "A"
-    assert pages_json(pdf_run(monkeypatch, pdf, tess=("x", 90.0, 0.05), options={"page-ocr": {"min_text_chars": 1}}))[0]["tier"] == "C"
-    s = pdf_run(monkeypatch, pdf, options={"page-ocr": {"min_stddev": 999}})
-    assert pages_json(s)[0]["candidates"][0]["skipped"] == "blank"
     s = pdf_run(monkeypatch, pdf, text="A text layer long enough to count.", options={"page-ocr": {"min_object_cover": 1.5}})  # not dominant: extracted as an object
     assert pages_json(s)[0]["candidates"][0]["kind"] == "object"
+    s = pdf_run(monkeypatch, pdf, options={"page-ocr": {"min_object_cover": 1.5, "min_stddev": 999}})
+    assert pages_json(s)[0]["candidates"][0]["skipped"] == "blank"

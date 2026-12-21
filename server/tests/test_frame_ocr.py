@@ -30,7 +30,7 @@ def fr(seq):
 
 
 def fake(text):
-    return text, 71.0, "tesseract"
+    return text, 71.0, "remote"
 
 
 def test_unchanged_frames_are_not_ocred_and_extend_the_entry():
@@ -61,11 +61,17 @@ def test_end_to_end_text_appears_and_disappears(monkeypatch):
     json.dump({"kind": "video", "frame_passes": [{"file": "frames/full-1.mkv", "codec": "mjpeg"}]}, open(f"{dec}/decode.json", "w"))
     monkeypatch.setenv("CADMUS_OCR_URL", "http://x")
     monkeypatch.setenv("CADMUS_OCR_TOKEN", "t")
-    monkeypatch.setattr(fo, "_engine", lambda img, langs=None: (("SIGN", 80.0, "tesseract") if sum(img.tobytes()) / (64 * 48) > 128 else ("", 0.0, "tesseract")))
+    monkeypatch.setattr(fo.ocr, "frame_text", lambda img: "SIGN" if sum(img.tobytes()) / (64 * 48) > 128 else "")
     s = MemSink()
     worker.Runner(s, processors.order([fo.FrameOcr()]), {}, ["ocr"], work).run_tree(tree)
     out = json.loads(s.files["frame-ocr/original/ocr.json"])
-    assert [(e["t_start"], e["t_end"], e["text"], e["engine"]) for e in out] == [(0.0, 3.0, "SIGN", "tesseract"), (5.0, 7.0, "SIGN", "tesseract")]
+    assert [(e["t_start"], e["t_end"], e["text"], e["engine"]) for e in out] == [(0.0, 3.0, "SIGN", "remote"), (5.0, 7.0, "SIGN", "remote")]
     s = MemSink()
     worker.Runner(s, processors.order([fo.FrameOcr()]), {}, [], work).run_tree(tree)  # feature not asked: nothing
     assert "frame-ocr/original/ocr.json" not in s.files
+    monkeypatch.delenv("CADMUS_OCR_URL")
+    monkeypatch.setenv("CADMUS_OCR_FRAMES_URL", "http://f")
+    monkeypatch.setenv("CADMUS_OCR_FRAMES_TOKEN", "t")
+    s = MemSink()
+    worker.Runner(s, processors.order([fo.FrameOcr()]), {}, ["ocr-frames"], work).run_tree(tree)  # the frames feature alone is enough
+    assert json.loads(s.files["frame-ocr/original/ocr.json"])[0]["text"] == "SIGN"

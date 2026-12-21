@@ -104,6 +104,8 @@ def test_vlm_json_and_doctags_and_garbage_is_a_502():
     assert vlm('{"boxes": []}').post("/process", content=png(), headers=hdr()).json()["boxes"] == []  # empty is an answer
     r = vlm("<doctag><picture><loc_50><loc_100><loc_250><loc_400></picture></doctag>", format="doctags").post("/process", content=png(200, 100), headers=hdr())
     assert r.json()["boxes"][0]["bbox"] == [20.0, 20.0, 100.0, 80.0]
+    assert vlm("<doc> EFTA00000090 </doc>", format="doctags").post("/process", content=png(), headers=hdr()).json()["boxes"] == []  # granite-docling's form of "no regions"
+    assert vlm("<ocr> some scene text </ocr>", format="doctags").post("/process", content=png(), headers=hdr()).json()["boxes"] == []
     assert vlm("I see a cat").post("/process", content=png(), headers=hdr()).status_code == 502
 
 
@@ -121,3 +123,42 @@ def test_bad_profiles_refused():
     for p in ({"token": "t", "engine": "nope"}, {"token": "t", "engine": "yolo-onnx"}, {"token": "t", "engine": "docling-serve"}):
         with pytest.raises(ValueError):
             sidecar.make_app({"p": p})
+
+
+def test_mineru_blocks_become_pixel_boxes_and_the_client_is_pointed_at_the_server(monkeypatch):
+    seen = {}
+
+    class Client:
+        def layout_detect(self, im):
+            seen["size"] = im.size
+            return [{"type": "image", "bbox": [0.1, 0.2, 0.6, 0.8]}, {"type": "Chart", "bbox": [0, 0, 1.2, 0.5]}, {"type": "text", "bbox": [0, 0.5, 1, 0.9]},
+                    {"type": "image", "bbox": [0.5, 0.5, 0.52, 0.52]}]  # the last is under 8 px
+
+    monkeypatch.setattr(sidecar, "make_mineru_client", lambda p, h: seen.update(headers=h, p=p) or Client())
+    prof = {"m": {"token": "t", "engine": "mineru", "base_url": "http://m/v1", "model": "mu", "auth": "bearer", "api_key": "K"}}
+    r = TestClient(sidecar.make_app(prof)).post("/process", content=png(200, 100), headers=hdr()).json()
+    assert seen["size"] == (200, 100) and seen["headers"] == {"Authorization": "Bearer K"}
+    assert r["boxes"] == [{"label": "picture", "bbox": [20.0, 20.0, 120.0, 80.0], "score": 1.0}, {"label": "picture", "bbox": [0.0, 0.0, 200.0, 50.0], "score": 1.0},
+                          {"label": "other", "bbox": [0.0, 50.0, 200.0, 90.0], "score": 1.0}]
+    assert r["engine"] == "mineru" and r["escalate_below"] is None
+    assert sidecar.re.sub(r"/v1/?$", "", "http://m/v1") == "http://m"  # the client appends /v1/chat/completions itself
+
+
+def test_mineru_client_failure_is_a_502(monkeypatch):
+    class Client:
+        def layout_detect(self, im):
+            raise RuntimeError("down")
+    monkeypatch.setattr(sidecar, "make_mineru_client", lambda p, h: Client())
+    prof = {"m": {"token": "t", "engine": "mineru", "base_url": "http://m/v1", "model": "mu"}}
+    assert TestClient(sidecar.make_app(prof)).post("/process", content=png(), headers=hdr()).status_code == 502
+
+
+def test_granite_doctags_request_keeps_special_tokens_and_caps_tokens():
+    seen = []
+
+    def up(req):
+        seen.append(json.loads(req.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "<doctag></doctag>"}}]})
+    prof = {"g": {"token": "t", "engine": "openai-vlm", "format": "doctags", "base_url": "http://v", "model": "m", "max_tokens": 900}}
+    TestClient(sidecar.make_app(prof, transport=httpx.MockTransport(up))).post("/process", content=png(), headers=hdr())
+    assert seen[0]["skip_special_tokens"] is False and seen[0]["max_tokens"] == 900

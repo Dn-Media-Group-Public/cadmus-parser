@@ -1,5 +1,6 @@
 """Layout chain client (docs/implemented-plans/figure-extraction.md): the regions on a page image from the profiles the job named, in order, through the layout sidecar's protocol.
-The wrapper puts CADMUS_LAYOUT_CHAIN = JSON [{name, url, token}, ...] in the environment, exactly the profiles the job asked for; without it there is no layout code path.
+The wrapper puts CADMUS_LAYOUT_CHAIN (the `layout` feature: pages that go the text route) and CADMUS_LAYOUT_IMAGE_CHAIN (`layout-image`: pages that go the image route, docs/implemented-plans/ocr-models.md)
+= JSON [{name, url, token}, ...] in the environment, exactly the profiles the job asked for; without one there is no code path for that route.
 A page goes to the next profile when a profile's answer is unreliable (no box of any label, or a confidence below the profile's own `escalate_below`, which the sidecar reports
 with the answer) and on any error; 503 (busy) is waited out, not counted (sidecar_call). The last profile's answer stands."""
 
@@ -11,17 +12,18 @@ from cadmus_parser_server import sidecar_call
 TIMEOUT = int(os.environ.get("CADMUS_LAYOUT_TIMEOUT") or 120)
 
 
-def chain() -> list:
-    return json.loads(os.environ.get("CADMUS_LAYOUT_CHAIN") or "[]")
+def chain(kind: str = "layout") -> list:
+    """The chain of `kind`: "layout" (text route) or "layout-image" (image route)."""
+    return json.loads(os.environ.get("CADMUS_LAYOUT_CHAIN" if kind == "layout" else "CADMUS_LAYOUT_IMAGE_CHAIN") or "[]")
 
 
-def enabled() -> bool:
-    return bool(chain())
+def enabled(kind: str = "layout") -> bool:
+    return bool(chain(kind))
 
 
-def call(entry: dict, png: bytes, langs: list) -> dict:
+def call(entry: dict, png: bytes) -> dict:
     """One POST /process of the profile `entry`. Raises on any failure; waits while it answers 503."""
-    headers = {"Authorization": f"Bearer {entry['token']}", "Content-Type": "image/png", **({"X-Language": ",".join(langs)} if langs else {})}
+    headers = {"Authorization": f"Bearer {entry['token']}", "Content-Type": "image/png"}
     return json.loads(sidecar_call.post(entry["url"].rstrip("/") + "/process", png, headers, TIMEOUT, "layout"))
 
 
@@ -40,13 +42,13 @@ def reliable(ans: dict) -> bool:
     return below is None or c is None or c >= float(below)
 
 
-def detect(png: bytes, langs: list, call_fn=None) -> tuple[dict | None, str, list]:
+def detect(png: bytes, kind: str = "layout", call_fn=None) -> tuple[dict | None, str, list]:
     """(answer, profile name, notes) of the first reliable answer, else of the last profile's answer; (None, "", notes) when nothing answered."""
     call_fn, notes, tried = call_fn or call, [], []
-    ch = chain()
+    ch = chain(kind)
     for i, entry in enumerate(ch):
         try:
-            ans = call_fn(entry, png, langs)
+            ans = call_fn(entry, png)
             ans["boxes"]  # noqa: B018  a malformed answer is a failed attempt
         except Exception as e:  # noqa: BLE001  down, token, 502 (unparseable upstream), bad JSON
             tried.append(entry["name"])

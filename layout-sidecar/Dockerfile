@@ -19,7 +19,7 @@ LABEL org.opencontainers.image.model.name="$MODEL_NAME" org.opencontainers.image
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3 python3-venv iptables util-linux tini ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
- && python3 -m venv /venv && /venv/bin/pip install --no-cache-dir uvicorn starlette httpx google-auth requests numpy pillow onnxruntime \
+ && python3 -m venv /venv && /venv/bin/pip install --no-cache-dir uvicorn starlette httpx google-auth requests numpy pillow onnxruntime mineru-vl-utils \
  && useradd --system --no-create-home layout
 ENV PATH=/venv/bin:$PATH
 COPY --from=weights /models /models

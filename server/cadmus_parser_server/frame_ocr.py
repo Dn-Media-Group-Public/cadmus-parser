@@ -1,5 +1,5 @@
-"""`frame-ocr` (docs/plans/06-frame-ocr.md): OCR of the frames of a video's frame store (media-decode) with the `ocr` engine, timestamped and deduplicated across time, written to
-`frame-ocr/<file.rel>/ocr.json`. Runs only when the job asked for the `ocr` feature. Options `options["frame-ocr"]`: pass (a frame pass file stem such as `full-0.5`; default: the
+"""`frame-ocr` (docs/plans/06-frame-ocr.md): OCR of the frames of a video's frame store (media-decode) with the remote OCR (the job's `ocr-frames` profile, else its `ocr` profile), timestamped and deduplicated across time, written to
+`frame-ocr/<file.rel>/ocr.json`. Runs only when the job asked for the `ocr` or `ocr-frames` feature. Options `options["frame-ocr"]`: pass (a frame pass file stem such as `full-0.5`; default: the
 highest-resolution pass with fps <= 1, else the highest-resolution one), change_threshold (0.02: mean grey difference, 0..1, below which a frame counts as unchanged),
 max_frames (5000: OCR runs per video; a note says when it was reached)."""
 
@@ -76,19 +76,23 @@ def read_frames(path: str, width: int, height: int, fps: float):
         p.wait()
 
 
-def _engine(img, langs=None):
-    text, conf, engine, _ = ocr.ocr_engine(img, langs)
-    return text, conf, engine
+def _engine(failed: list, img):
+    """(text, conf, engine) of one frame; a failed call is an empty text, counted in `failed` (never fails the parse)."""
+    try:
+        return ocr.frame_text(img), None, "remote"
+    except Exception as e:  # noqa: BLE001  RateLimited is a BaseException: it fails the job
+        failed.append(ocr._why(e))
+        return "", None, "remote"
 
 
 class FrameOcr:
     name, top_dirs, after, before = "frame-ocr", ("frame-ocr",), ("media-decode",), HANDLERS
 
     def accepts(self, file) -> bool:
-        return bool(os.environ.get("CADMUS_OCR_URL") and os.environ.get("CADMUS_OCR_TOKEN")) and file.index_address is None
+        return (ocr.enabled("ocr") or ocr.enabled("ocr-frames")) and file.index_address is None
 
     def process(self, sink, file, ctx) -> None:
-        if "ocr" not in ctx.features:
+        if not {"ocr", "ocr-frames"} & set(ctx.features):
             return
         dec = os.path.join(ctx.work, "media-decode", file.rel)
         try:
@@ -109,8 +113,11 @@ class FrameOcr:
         if not p or p["fps"] <= 0 or not p["width"]:
             sink.note(f"frame-ocr: {file.rel}: no usable frame pass" + (f" {o['pass']!r}" if o["pass"] else ""))
             return
-        entries, capped = ocr_frames(read_frames(os.path.join(dec, p["file"]), p["width"], p["height"], p["fps"]), partial(_engine, langs=ocr.resolve_langs(ctx.options_of("ocr").get("langs"), sink.note)), 1 / p["fps"],
+        failed: list = []
+        entries, capped = ocr_frames(read_frames(os.path.join(dec, p["file"]), p["width"], p["height"], p["fps"]), partial(_engine, failed), 1 / p["fps"],
                                      float(o["change_threshold"]), int(o["max_frames"]))
+        if failed:
+            sink.note(f"frame-ocr: {file.rel}: {len(failed)} frame OCR calls failed ({failed[0]})")
         if capped:
             sink.note(f"frame-ocr: {file.rel}: stopped after {o['max_frames']} OCR runs at {entries[-1]['t_end'] if entries else 0:.0f}s")
         sink.put_bytes(f"frame-ocr/{file.rel}/ocr.json", json.dumps(entries).encode(), "application/json")

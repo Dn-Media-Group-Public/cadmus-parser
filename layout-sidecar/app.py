@@ -7,7 +7,8 @@ Unparseable upstream output is a 502, never an empty list. Errors are JSON `{"er
 CADMUS_LAYOUT_PROFILES: {name: {token, engine, escalate_below?, max_figure_members?, ...}} (JSON), with engine
 - `yolo-onnx` (in this process, CPU): model_path, score_min?, input_size?, classes?, label_map?
 - `docling-serve`: base_url, auth, mode: layout|full, lang_map?, plus the upstream_auth fields
-- `openai-vlm`: base_url, model, auth, prompt?, format: json|doctags, plus the upstream_auth fields."""
+- `openai-vlm`: base_url, model, auth, prompt?, format: json|doctags, max_tokens?, plus the upstream_auth fields (doctags: special tokens are kept, the boxes are special tokens)
+- `mineru`: base_url (the OpenAI-compatible server of MinerU2.5, ending in /v1), model, auth, plus the upstream_auth fields; the layout pass of `mineru-vl-utils` only, block text is discarded."""
 
 import asyncio
 import base64
@@ -29,8 +30,10 @@ import upstream_auth  # noqa: E402
 from usage import Usage  # noqa: E402
 
 IMAGE_TYPES = ("image/png", "image/jpeg")
-ESCALATE_BELOW = {"yolo-onnx": 0.5, "docling-serve": 0.5, "openai-vlm": None}  # a VLM gives no confidence
-MAX_FIGURE_MEMBERS = {"yolo-onnx": 2000, "docling-serve": 1000, "openai-vlm": 200}
+ESCALATE_BELOW = {"yolo-onnx": 0.5, "docling-serve": 0.5, "openai-vlm": None, "mineru": None}  # a VLM gives no confidence
+MAX_FIGURE_MEMBERS = {"yolo-onnx": 2000, "docling-serve": 1000, "openai-vlm": 200, "mineru": 1000}
+MINERU_FIGURES = {"image", "figure", "diagram", "chemical-block", "picture", "chart", "seal", "header_image", "footer_image", "map"}  # MinerU block types that are figures
+MINERU_MIN_SIDE = 8  # px: smaller blocks are dropped
 LABELS = ("picture", "table", "text", "title", "other")
 # DocLayout-YOLO (DocStructBench) class names -> our labels; a profile's `classes` / `label_map` replace them
 YOLO_CLASSES = ["title", "plain text", "abandon", "figure", "figure_caption", "table", "table_caption", "table_footnote", "isolate_formula", "formula_caption"]
@@ -210,7 +213,7 @@ def parse_vlm(text: str, fmt: str, size: tuple) -> list:
             x0, y0, x1, y1 = (int(v) for v in re.findall(r"\d+", m.group(2)))
             label = {"picture": "picture", "table": "table", "otsl": "table", "title": "title", "section_header": "title", "text": "text"}.get(m.group(1), "other")
             boxes.append({"label": label, "bbox": [x0 / 500 * size[0], y0 / 500 * size[1], x1 / 500 * size[0], y1 / 500 * size[1]], "score": 1.0})
-        if not boxes and "<doctag>" not in text:
+        if not boxes and not re.search(r"<(doctag|doc|ocr)>", text):  # granite-docling answers `<doc>` (or `<ocr>` for a page of plain text), older doctags `<doctag>`
             raise BadUpstream("no doctags in the answer")
         return boxes
     m = re.search(r"\{.*\}", text, re.S)  # the model may wrap the JSON in prose or a fence
@@ -229,7 +232,9 @@ async def run_vlm(c: httpx.AsyncClient, p: dict, body: bytes, ctype: str, size: 
     if langs:
         prompt += f" The text on the page is in: {', '.join(langs)}."
     msg = {"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": f"data:{ctype};base64,{base64.b64encode(body).decode()}"}}]}
-    r = await upstream_auth.post(c, p, p["base_url"].rstrip("/") + "/chat/completions", json={"model": p["model"], "messages": [msg], "temperature": 0})
+    payload = {"model": p["model"], "messages": [msg], "temperature": 0, **({"max_tokens": int(p["max_tokens"])} if p.get("max_tokens") else {}),
+               **({"skip_special_tokens": False} if p.get("format") == "doctags" else {})}  # doctags boxes are special tokens; a loop is capped by max_tokens
+    r = await upstream_auth.post(c, p, p["base_url"].rstrip("/") + "/chat/completions", json=payload)
     r.raise_for_status()
     try:
         d = r.json()
@@ -238,6 +243,45 @@ async def run_vlm(c: httpx.AsyncClient, p: dict, body: bytes, ctype: str, size: 
         raise BadUpstream("not a chat completion") from None
     boxes = parse_vlm(text, p.get("format", "json"), size)
     return {"engine": "openai-vlm", "model": p["model"], "width": size[0], "height": size[1], "boxes": boxes}, d.get("usage") or {}
+
+
+# ---- mineru -------------------------------------------------------------------------------------------------------
+
+def make_mineru_client(p: dict, headers: dict):  # replaced in the tests; the library is imported here so that no other engine needs it
+    from mineru_vl_utils import MinerUClient
+
+    # MINERU_VL_API_KEY is never set here: it would override the Authorization header. The client posts to {server_url}/v1/chat/completions.
+    return MinerUClient(backend="http-client", server_url=re.sub(r"/v1/?$", "", p["base_url"].rstrip("/")), model_name=p["model"], server_headers=headers, skip_model_name_checking=True)
+
+
+def mineru_boxes(blocks, size: tuple) -> list:
+    """Boxes (pixels of the sent image) of MinerU blocks `{type, bbox}` with bbox as 0-1 fractions of the page: figure types are `picture`, the rest `other`; clipped, tiny ones dropped."""
+    boxes = []
+    for b in blocks:
+        t, bb = (b.get("type"), b.get("bbox")) if isinstance(b, dict) else (getattr(b, "type", None), getattr(b, "bbox", None))
+        try:
+            x0, y0, x1, y1 = (max(0.0, min(1.0, float(v))) for v in bb)
+        except (TypeError, ValueError):
+            continue
+        box = [x0 * size[0], y0 * size[1], x1 * size[0], y1 * size[1]]
+        if min(box[2] - box[0], box[3] - box[1]) >= MINERU_MIN_SIDE:
+            boxes.append({"label": "picture" if str(t).lower() in MINERU_FIGURES else "other", "bbox": box, "score": 1.0})
+    return boxes
+
+
+async def run_mineru(c: httpx.AsyncClient, p: dict, body: bytes, ctype: str, size: tuple, langs: list) -> tuple[dict, dict]:
+    from PIL import Image
+
+    client = make_mineru_client(p, await upstream_auth.headers(p, c))  # per request: the headers are fixed in the client, a token may have expired since the last one
+
+    def detect():
+        with Image.open(io.BytesIO(body)) as im:
+            return client.layout_detect(im.convert("RGB"))
+    try:
+        blocks = await asyncio.to_thread(detect)
+    except Exception as e:  # noqa: BLE001  the client's own errors (HTTP, parsing) are a bad upstream: the parser notes it
+        raise BadUpstream(f"mineru: {type(e).__name__}") from e
+    return {"engine": "mineru", "model": p["model"], "width": size[0], "height": size[1], "boxes": mineru_boxes(blocks, size)}, {}
 
 
 # ---- the app ------------------------------------------------------------------------------------------------------
@@ -258,7 +302,7 @@ def validate(profiles: dict) -> None:
     for name, p in profiles.items():
         if p.get("engine") not in ESCALATE_BELOW:
             raise ValueError(f"profile {name}: engine must be one of {', '.join(ESCALATE_BELOW)}")
-        need = {"yolo-onnx": ("model_path",), "docling-serve": ("base_url",), "openai-vlm": ("base_url", "model")}[p["engine"]]
+        need = {"yolo-onnx": ("model_path",), "docling-serve": ("base_url",), "openai-vlm": ("base_url", "model"), "mineru": ("base_url", "model")}[p["engine"]]
         if missing := [k for k in need if not p.get(k)]:
             raise ValueError(f"profile {name}: {p['engine']} needs {', '.join(missing)}")
 
@@ -299,7 +343,7 @@ def make_app(profiles: dict, max_body: int = 10 << 20, max_concurrent: int = 2, 
                     answer, u = await asyncio.to_thread(run_yolo, p, body), {}
                 else:
                     async with httpx.AsyncClient(timeout=timeout, transport=transport) as c:
-                        answer, u = await (run_docling if engine == "docling-serve" else run_vlm)(c, p, body, ctype, size, langs)
+                        answer, u = await {"docling-serve": run_docling, "mineru": run_mineru}.get(engine, run_vlm)(c, p, body, ctype, size, langs)
             except upstream_auth.TokenError as e:  # never reached the model: no usage row
                 return JSONResponse({"error": str(e)}, 502)
             except Exception as e:  # noqa: BLE001  BadUpstream or a failed call: the parser escalates

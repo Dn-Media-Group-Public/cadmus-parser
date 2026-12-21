@@ -147,9 +147,9 @@ See also: [Plan: media-markdown](implemented-plans/media-markdown.md)
 
 Scanned PDF pages (and an image, as page 1) are **page units**, the idiom of `asr-split` and `caption-split`: the parent (`documents` for a PDF, `media-markdown` for an image) renders each scanned page
 (`CADMUS_OCR_DPI`; a page whose text layer has at least `CADMUS_OCR_MIN_CHARS` characters keeps its pdfium text) to a scratch PNG, writes a unit manifest `page-NNNN.json` and runs the chain on it as a synthetic member.
-`page-ocr` (before the content handlers) accepts only those, claims them and runs `ocr.ocr_page`: Tesseract (also the gate), the layout chain (`layout.py`: escalation), the text (a `full` profile's Markdown
-or Tesseract's / the remote OCR's) and the crops (`member-NNNN.png`, `member-tNNNN.md`), leaving `page.json` and the crops in its `ctx.dir()`; it creates no member and no output. The parent assembles
+`page-ocr` (before the content handlers) accepts only those, claims them and runs `ocr.ocr_page`: the router, the remote OCR and the layout chain in parallel (`layout.py`: escalation), the text (a `full` profile's Markdown
+or the remote OCR's followed by the figure links) and the crops (`member-NNNN.png`, `member-tNNNN.md`), leaving `page.json` and the crops in its `ctx.dir()`; it creates no member and no output. The parent assembles
 `parsed/<rel>.md` in page order and then recurses each crop as `ctx.recurse(path, "page-0003/fig-1.png")` in page order (so the entries in `index.json` are in page order, no worker change, no page entry),
-counting `max_figure_members` as it goes, and writes `figures/<rel>/figures.json`. A figure member (`page-NNNN/fig-N.png`) never goes through layout again. A unit may carry `dominant` (the PDF page is mostly one image): `ocr_page` then returns a tier (A/B/C) and the parent adds a full-page figure for A and B, and extracts the embedded images of the other pages itself (`images/<rel>/pages.json`). See [reference](reference.md#figure-extraction).
+counting `max_figure_members` as it goes, and writes `figures/<rel>/figures.json`. A figure member (`page-NNNN/fig-N.png`) never goes through layout again. The parent decides which PDF pages are scans (`min_object_cover`: OCRed through the page flow) and extracts the embedded images of the other pages itself (`images/<rel>/pages.json`). See [reference](reference.md#figure-extraction).
 See also: [Plan: Page images](implemented-plans/page-images.md)
-See also: [Plan: Figure extraction](implemented-plans/figure-extraction.md)
+See also: [Plan: Figure extraction](implemented-plans/figure-extraction.md), [Plan: MinerU + LightOn OCR](implemented-plans/ocr-models.md)

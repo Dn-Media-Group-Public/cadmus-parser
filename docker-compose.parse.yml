@@ -3,7 +3,7 @@
 # nothing; `blob-sidecar` = the authenticated egress proxy the wrapper reaches the store through (the parser has no route out: its networks are
 # internal). Deploy with `docker stack deploy -c docker-compose.parse.yml -c <your stack file> -c <overlay> ...` (the overlay last); `python -m cadmus_parser_server.overlay` writes
 # the overlay from the environment (config.env.example): the networks of CADMUS_NETWORKS (the parser on them; your services attach to them
-# in your own stack file), the dev store's network for the proxy, your image for `parser` and a sidecar (`ocr-` / `asr-` / `caption-` / `layout-`) per CADMUS_<F>_PROFILES set,
+# in your own stack file), the dev store's network for the proxy, your image for `parser` and a sidecar (`ocr-` / `ocr-route-` / `ocr-frames-` / `asr-` / `caption-` / `layout-` / `layout-image-`) per CADMUS_<F>_PROFILES set,
 # with the generated CADMUS_<F>_TABLE (name -> {url, token}) of the parser: no profile table, and no upstream key, ever reaches the parser.
 version: "3.8"
 
@@ -49,22 +49,18 @@ services:
       CADMUS_PARSE_MEMBER_WORKERS: ${CADMUS_PARSE_MEMBER_WORKERS:-}
       CADMUS_MAX_SYNTHETIC_MEMBERS: ${CADMUS_MAX_SYNTHETIC_MEMBERS:-}
       CADMUS_PARSE_USAGE_MAX_CALLS: ${CADMUS_PARSE_USAGE_MAX_CALLS:-}
-      CADMUS_OCR_MIN_CONF: ${CADMUS_OCR_MIN_CONF:-}
       CADMUS_OCR_MIN_CHARS: ${CADMUS_OCR_MIN_CHARS:-}
       CADMUS_OCR_DPI: ${CADMUS_OCR_DPI:-}
       CADMUS_OCR_MAX_PAGES: ${CADMUS_OCR_MAX_PAGES:-}
       CADMUS_OCR_MAX_SIDE: ${CADMUS_OCR_MAX_SIDE:-}
-      CADMUS_OCR_TESSERACT_TIMEOUT: ${CADMUS_OCR_TESSERACT_TIMEOUT:-}
       CADMUS_OCR_BUSY_WAIT: ${CADMUS_OCR_BUSY_WAIT:-}
       CADMUS_PARSER_MAX_RETRY_TIME: ${CADMUS_PARSER_MAX_RETRY_TIME:-}
       CADMUS_PARSER_MAX_RETRIES: ${CADMUS_PARSER_MAX_RETRIES:-}
       CADMUS_ASR_BUSY_WAIT: ${CADMUS_ASR_BUSY_WAIT:-}
       CADMUS_CAPTION_BUSY_WAIT: ${CADMUS_CAPTION_BUSY_WAIT:-}
       CADMUS_LAYOUT_BUSY_WAIT: ${CADMUS_LAYOUT_BUSY_WAIT:-}
-      CADMUS_OCR_LANGS: ${CADMUS_OCR_LANGS:-}                 # the Tesseract packs installed in the image (a build-time choice: docs/parser-image.md)
-      CADMUS_OCR_DEFAULT_LANGS: ${CADMUS_OCR_DEFAULT_LANGS:-}   # BCP 47 tags a job gets when it selects none
       CADMUS_REPLICA_ID: "{{.Task.Slot}}"
-    networks: [parse-egress, parse-ocr, parse-asr, parse-caption, parse-layout]
+    networks: [parse-egress, parse-ocr, parse-ocr-route, parse-ocr-frames, parse-asr, parse-caption, parse-layout, parse-layout-image]
 
   blob-sidecar:
     image: ${CADMUS_IMAGE_PREFIX:-}cadmus-parser-blob-sidecar:${CADMUS_IMAGE_TAG:-local}   # blob-sidecar/Dockerfile (context: this repo's root): squid 6, own egress rules
@@ -80,6 +76,9 @@ networks:
   public: { driver: overlay }                        # the way out of the proxy (the same definition may be in the client's stack file)
   parse-egress: { driver: overlay, internal: true }   # parser <-> proxy: no route out
   parse-ocr: { driver: overlay, internal: true }      # parser <-> ocr-sidecar
+  parse-ocr-route: { driver: overlay, internal: true }   # parser <-> the ocr-route sidecar (the router read)
+  parse-ocr-frames: { driver: overlay, internal: true }  # parser <-> the ocr-frames sidecar (video frames)
   parse-asr: { driver: overlay, internal: true }      # parser <-> asr-sidecar
   parse-caption: { driver: overlay, internal: true }  # parser <-> caption-sidecar
   parse-layout: { driver: overlay, internal: true }   # parser <-> layout-sidecar
+  parse-layout-image: { driver: overlay, internal: true }   # parser <-> the layout-image sidecar (image-route pages)

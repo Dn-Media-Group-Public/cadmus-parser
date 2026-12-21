@@ -2,8 +2,9 @@
 per page ({page, image, prefix, layout}) and runs the chain on it as a synthetic member, the idiom of caption-split; `page-ocr` accepts only those, claims them and leaves its
 result (`page.json`: text, how, notes, figures, tables) and the crops in its `ctx.dir()`. It creates no member and no output: the parent assembles the text, and the figure crops
 become real members of the real file, `<pdf>.d/page-0003/fig-1.png`, recursed by the parent in page order. The images of a PDF page (a full-page figure, or each embedded image) are figures too (docs/plans/page-images.md).
-Options `options["page-ocr"]`: min_text_chars (200), max_side (2000), score_min (0.3), min_side (64), min_area_frac (0.01), max_figures (30) per page, max_figure_members per file
-(tightens the answering profile's own cap), workers (4), text_cover (0.01), min_object_cover (0.9), min_stddev (2)."""
+Options `options["page-ocr"]`: max_side (2048), score_min (0.3), min_side (64), min_area_frac (0.01), max_figures (30) per page, max_figure_members per file
+(tightens the answering profile's own cap), workers (4), min_object_cover (0.9), min_stddev (2), router_min_words (20), orient_min_score (0.6), max_black_frac (0.95).
+docs/implemented-plans/ocr-models.md: no tiers and no full-page figure for a scan: the router decides (text route or image route) and the layout chain finds the figures."""
 
 import hashlib
 import json
@@ -45,22 +46,23 @@ class PageOcr:
         u = _unit_of(file)
         with Image.open(u["image"]) as img:
             img.load()
-            res = ocr.ocr_page(img, ctx.options_of("page-ocr"), ocr.resolve_langs(ctx.options_of("ocr").get("langs")), ctx.dir(), u["prefix"], u["layout"], bool(u.get("dominant")))
+            res = ocr.ocr_page(img, ctx.options_of("page-ocr"), ctx.dir(), u["prefix"], u["layout"])
         with open(os.path.join(ctx.dir(), "page.json"), "w") as f:
             json.dump(res, f)
 
 
 # ---- the parent's side --------------------------------------------------------------------------------------------
 
-def run_pages(ctx, sink, file, pages: list, layout_ok: bool, dominant: set = frozenset()) -> list:
-    """pages [(number, image path)] -> [page result or None], in order: the units are run in parallel as synthetic members of `file`. `dominant`: the numbers of the PDF pages that are one big image."""
+def run_pages(ctx, sink, file, pages: list, layout_ok: bool) -> list:
+    """pages [(number, image path)] -> [page result or None], in order: the units are run in parallel as synthetic members of `file`."""
     o = {**ocr.PAGE_DEFAULTS, **ctx.options_of("page-ocr")}
-    ocr.resolve_langs(ctx.options_of("ocr").get("langs"), sink.note)  # the notes about dropped languages, once
+    if ctx.options_of("ocr").get("langs"):
+        sink.note("ocr: options.ocr.langs is ignored (the models detect the language themselves)")
     base, items = ctx.dir(), []
     for n, image in pages:
         name = f"page-{n:04d}.json"
         with open(os.path.join(base, name), "w") as f:
-            json.dump({"page": n, "image": image, "prefix": f"page-{n:04d}", "layout": layout_ok, "dominant": n in dominant}, f)
+            json.dump({"page": n, "image": image, "prefix": f"page-{n:04d}", "layout": layout_ok}, f)
         items.append((os.path.join(base, name), name))
     out = []
     for m in ctx.recurse_many(items, workers=int(o["workers"]), synthetic=True):
@@ -95,13 +97,15 @@ def emit_figures(ctx, sink, file, pages: list, results: list) -> set:
                     rec["member"], count = it["member"], count + 1
                     kept.add(it["member"])
                 records.append(rec)
+        for it in res.get("redactions") or []:  # withheld content stays visible downstream: recorded, no file, no link
+            records.append({"page": n, "label": "picture", "kind": "redaction", "member": None, "bbox": it["bbox"], "page_size": res["size"], "score": it.get("score"), "profile": res["profile"], "engine": res["engine"]})
     if records:
         sink.put_bytes(f"figures/{file.rel}/figures.json", json.dumps(records).encode(), "application/json")
     return kept
 
 
 def want_layout(ctx, file) -> bool:
-    return "layout" in ctx.features and layout.enabled() and not is_figure(file)
+    return not is_figure(file) and (layout.enabled("layout") or layout.enabled("layout-image"))  # the wrapper sets a chain only when the job asked for that feature
 
 
 def _objects(page) -> list:
@@ -171,8 +175,7 @@ def _candidates(n: int, size: tuple, cands: list, start: int, o: dict, seen: set
 
 def pdf_markdown(raw: bytes, path: str, text: str, sink, ctx, file) -> str:
     """`text` is markitdown's output for the PDF; returns what parsed/<path>.md should hold. docs/plans/page-images.md: a page with no text layer, or one whose image objects cover
-    `min_object_cover` of it (a scan), is OCRed as a page unit (the OCR text after the text layer's); a scan without much text also becomes one full-page figure; every smaller
-    image object is extracted on its own. The figures become members of the PDF. With nothing to OCR, markitdown's output stands."""
+    `min_object_cover` of it (a scan), is OCRed as a page unit (the OCR text after the text layer's); every image object of a page that is not a scan is extracted on its own. The figures become members of the PDF. With nothing to OCR, markitdown's output stands."""
     import pypdfium2
 
     o = {**ocr.PAGE_DEFAULTS, **ctx.options_of("page-ocr")}
@@ -203,7 +206,7 @@ def pdf_markdown(raw: bytes, path: str, text: str, sink, ctx, file) -> str:
         image = os.path.join(base, f"page-{n:04d}.png")
         pdf[n - 1].render(scale=ocr.DPI / 72).to_pil().save(image, "PNG")
         units.append((n, image))
-    got = dict(zip(scanned, run_pages(ctx, sink, file, units, want_layout(ctx, file), dominant))) if units else {}
+    got = dict(zip(scanned, run_pages(ctx, sink, file, units, want_layout(ctx, file)))) if units else {}
     seen, records, results, out = set(), {}, [], []
     for n in range(1, last + 1):
         res, pg = got.get(n), pdf[n - 1]
@@ -217,31 +220,15 @@ def pdf_markdown(raw: bytes, path: str, text: str, sink, ctx, file) -> str:
             out.append(f"\n\n<!-- page {n} (ocr) -->\n" + (pages[n - 1] + "\n\n" + body if layer[n] and body else pages[n - 1] if layer[n] else body))
         else:
             out.append(f"\n\n<!-- page {n} -->\n{pages[n - 1]}")
-        res = res or {"notes": [], "figures": [], "tables": [], "profile": None, "engine": None, "max_figure_members": None, "size": list(size), "tier": None}
-        cands = []
-        if n in dominant and res["tier"] in ("A", "B"):
-            whole = [(b, ob) for b, ob in objs[n] if (b[2] - b[0]) * (b[3] - b[1]) >= float(o["min_object_cover"]) * size[0] * size[1]]
-            render = os.path.join(base, f"page-{n:04d}.png")
-
-            def load(whole=whole, render=render):
-                try:
-                    if not whole:
-                        raise ValueError("no single object")
-                    return _pixels(whole[0][1])
-                except Exception:  # noqa: BLE001  tiles, no such object, or a failed extraction: the render
-                    from PIL import Image
-
-                    return Image.open(render).convert("RGB")
-            cands = [("page", (0, 0, *size), load)]
-        elif n not in dominant:
-            cands = [("object", b, lambda ob=ob: _pixels(ob)) for b, ob in objs[n][:int(o["max_figures"])]]
-        if cands:
-            figs, recs = _candidates(n, size, cands, len(res["figures"]) + 1, o, seen, base, sink, path)
+        res = res or {"notes": [], "figures": [], "redactions": [], "tables": [], "profile": None, "engine": None, "max_figure_members": None, "size": list(size), "route": None, "words": None,
+                      "ocr_failed": False, "layout_failed": False}
+        if n not in dominant:  # a scan's figures are the layout chain's boxes; any other page's are its image objects at native resolution
+            figs, recs = _candidates(n, size, [("object", b, lambda ob=ob: _pixels(ob)) for b, ob in objs[n][:int(o["max_figures"])]], len(res["figures"]) + 1, o, seen, base, sink, path)
             res["figures"] = res["figures"] + figs
         else:
-            recs = []
+            recs = [{"kind": "redaction", "member": None, "skipped": None, "bbox": it["bbox"]} for it in res.get("redactions") or []]
         if n in got or recs:
-            records[n] = {"page": n, "coverage": round(cover[n], 4), "tier": res["tier"], "text_chars": res.get("text_chars"), "word_cover": res.get("word_cover"), "candidates": recs}
+            records[n] = {"page": n, "coverage": round(cover[n], 4), "route": res["route"], "words": res["words"], "ocr_failed": res["ocr_failed"], "layout_failed": res["layout_failed"], "candidates": recs}
         results.append(res)
     kept = emit_figures(ctx, sink, file, [(n, None) for n in range(1, last + 1)], results)
     for r in records.values():
@@ -268,18 +255,21 @@ def image_markdown(file, ctx, sink) -> str:
 
 
 def plain_image_text(raw: bytes, path: str, ctx, sink) -> str:
-    """OCR of an image that media-decode did not take (`documents`): the text only, no layout. Never fails the parse."""
+    """OCR of an image that media-decode did not take (`documents`): the text only, no layout, no router. "" without an `ocr` profile; never fails the parse."""
     import io
 
     from PIL import Image
 
+    if not ocr.enabled():
+        return ""
     try:
-        langs = ocr.resolve_langs(ctx.options_of("ocr").get("langs"), sink.note)
-        text, _, _, how = ocr.ocr_engine(Image.open(io.BytesIO(raw)), langs)
-        sink.note(f"{path}: ocr {how}")
+        with Image.open(io.BytesIO(raw)) as img:
+            if img.width * img.height > Image.MAX_IMAGE_PIXELS:
+                sink.note(f"{path}: ocr skipped: image too large")
+                return ""
+            text, truncated = ocr.ocr_text(img)
+        sink.note(f"{path}: ocr remote" + (" (truncated at max_tokens)" if truncated else ""))
         return text
-    except ImportError as e:
-        sink.note(f"{path}: ocr unavailable ({e})")
     except Exception as e:  # noqa: BLE001  OCR never fails the parse
-        sink.note(f"{path}: ocr failed ({type(e).__name__}: {e})")
+        sink.note(f"{path}: ocr failed ({ocr._why(e)}): text empty")
     return ""

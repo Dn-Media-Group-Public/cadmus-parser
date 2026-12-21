@@ -6,7 +6,7 @@ The parser service (the wrapper, not your service) runs in its own image. It nee
 FROM debian:bookworm-slim
 ENV PATH=/venv/bin:$PATH
 ADD lib/cadmus-parser /cadmus
-RUN apt-get update && apt-get install -y --no-install-recommends unar libmagic1 libimage-exiftool-perl ffmpeg flac tesseract-ocr tesseract-ocr-eng tesseract-ocr-nor && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends unar libmagic1 libimage-exiftool-perl ffmpeg flac && rm -rf /var/lib/apt/lists/* \
  && /cadmus/server/install.sh s3,files            # tini, util-linux, the `wrapper` uid, /scratch, a venv /venv, pip install of the server with these extras
 COPY toy/ /src/toy/
 RUN pip install --no-cache-dir /src/toy           # a processor package of your own (or only the default ones, from the `files` extra)
@@ -18,7 +18,7 @@ ENTRYPOINT ["tini", "--", "/cadmus/server/entrypoint.sh"]
 
 - `media-decode` (in `files`) needs `ffmpeg` with libx264 and libopus (Debian's has both) and installs `pillow-heif` (HEIC; a wheel that bundles libheif).
   See also: [Plan: media decode](implemented-plans/02-media-decode.md)
-- The system tools of the default processors: `unar` (rar and other archives), `exiftool`, `ffmpeg`/`ffprobe`, `libmagic1` (file type detection through `python-magic`, with its magic database), `flac` (markitdown's audio converter), `tesseract-ocr` plus one language pack per code in `CADMUS_OCR_LANGS` (default `nor+eng`). `server/Dockerfile` installs all of them; a missing tool degrades silently to a note in `status.json`.
+- The system tools of the default processors: `unar` (rar and other archives), `exiftool`, `ffmpeg`/`ffprobe`, `libmagic1` (file type detection through `python-magic`, with its magic database), `flac` (markitdown's audio converter) `server/Dockerfile` installs all of them; a missing tool degrades silently to a note in `status.json`.
 - `install.sh [extras]` takes the server's extras (`s3` default, `files` = the default processors, `gcs`); the source stays in `/cadmus` for later `pip install`s.
 - Install GCS support **after** the processors: `blackboxprotobuf` (used by `files`) pins a protobuf that `gcsfs` refuses, and pip then only warns.
 - The venv must stay world-readable (`chmod -R a+rX /venv`): the parser runs as a pool uid, not as the wrapper's uid.
@@ -30,15 +30,12 @@ ENTRYPOINT ["tini", "--", "/cadmus/server/entrypoint.sh"]
   builds a ready-made image with the default processors and their tools (the quickstart uses it).
 - Point the stack at your image with the overlay: `CADMUS_PARSER_IMAGE=myorg/my-parser:1 python -m cadmus_parser_server.overlay`.
 
-## OCR languages
+## OCR and languages
 
-- **Available** is a deploy-time fact. Tesseract: `CADMUS_OCR_LANGS` names the packs installed in the image (native names, default `nor+eng`; install the `tesseract-ocr-<pack>` packages). `docling-serve`: the OCR engine
-  and models of that deployment. VLM profiles: nothing to install.
-- **Selected per job**: `options["ocr"] = {"langs": ["nb", "en"]}`, IETF BCP 47 tags (`nb`, `zh-Hans`, `de-Latf`), shared by `page-ocr`, `frame-ocr` and the image path. The deployment may set
-  `CADMUS_OCR_DEFAULT_LANGS` (BCP 47, a subset of the available languages). **The job overrides the deployment default**; there are no further levels. A language that is not available, or has no pack mapping,
-  is dropped with a note; if none is left the job behaves as if unset.
-- **Default when neither sets one:** whatever the engine can detect. Tesseract cannot, so all installed packs together (slower and less exact: selecting is better); VLM profiles and Docling get no hint.
-- **How it reaches each engine:** Tesseract gets its `lang` per call through a built-in table from BCP 47 to pack names (`en`→`eng`, `nb`/`nn`/`no`→`nor`, `zh-Hans`→`chi_sim`, `de-Latf`→`Fraktur`, ...). `ocr-sidecar` and
-  `layout-sidecar` get `X-Language: nb,en` (BCP 47; a VLM prompt hint; `docling-serve` gets its OCR language option through the profile's `lang_map`, BCP 47 tag to the engine's own code, e.g. EasyOCR `no`/`en`;
-  `yolo-onnx` ignores it).
-See also: [Plan: Figure extraction](implemented-plans/figure-extraction.md)
+The parser image holds no OCR engine and no model: text, figure boxes and the page-routing read are remote (the `ocr`, `ocr-route`, `layout` and `layout-image` sidecars, docs/reference.md#figure-extraction), and the models detect the
+language themselves, so there is nothing to install and `options["ocr"]["langs"]` is ignored. Page orientation uses `PP-LCNet_x1_0_doc_ori` (PaddleX, CPU, about 0.05-1 s a page after a few seconds of start): `server/Dockerfile` installs `paddlepaddle` 3.2.2, `paddlex` 3.8.0, the **non-headless** `opencv-contrib-python`
+and `libgl1`/`libglib2.0-0`, and bakes the weights (revision `d3b95a6dff5fe8a94f2748e12b61cb26818a0df8`) into `/models`: the parser has no egress and downloads nothing. It runs in a **child process** of the parser (`cadmus_parser_server.orient_worker`,
+started on first use, one per parser process): PaddlePaddle segfaults when onnxruntime (imported by markitdown's file type detection) was loaded earlier in the same process. An image without `/models/PP-LCNet_x1_0_doc_ori` simply
+does not rotate crops; a failure of the worker is a note and no rotation, and the worker is not restarted in that process. Cost: about 0.8 GB more image (4.3 GB against 3.3 GB on arm64, same on x86_64).
+**Serving the models yourself** (optional): `CADMUS_SERVE_LIGHTON`, `CADMUS_SERVE_MINERU`, `CADMUS_SERVE_ROUTE`, `CADMUS_SERVE_GRANITE` = 1 make the overlay add `serve-<name>` vLLM containers (`vllm/vllm-openai:v0.31.0`, model revisions pinned, weights in the `cadmus-models` volume, `/health` healthcheck, a network shared with the ocr and layout sidecars only). They need a GPU node (NVIDIA runtime as `default-runtime`, `CADMUS_SERVE_PLACEMENT`), egress for the first weight download, and are never on by default. One 24 GB L4 fits lighton + mineru, or mineru + route + granite; start them one after the other (vLLM profiles memory at start). What was measured: `docs/implemented-plans/ocr-models.md`.
+See also: [Plan: Figure extraction](implemented-plans/figure-extraction.md), [Plan: MinerU + LightOn OCR](implemented-plans/ocr-models.md)

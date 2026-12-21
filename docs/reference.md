@@ -71,7 +71,7 @@ See also: [Plan: sidecar usage reporting](implemented-plans/03-sidecar-usage-rep
 - Archives nest to 8 levels and `CADMUS_MAX_ARCHIVE_MEMBERS` entries; past either, a wrapper-level note says so and the job does not fail.
 - `failed` lists every input file (or archive member) that has **no parse result**, whatever the reason; empty when there is none. `kind`: `error` (a processor raised and no
   processor claimed the file), `no_processor` (nothing accepted it, e.g. a stored `.bin`), `not_reached` (the job ended first: `reason` is the job's `error`; an archive's unreached
-  members are not listed, the archive is), `rate_limited` (the file whose call hit the retry limit). Degraded output (Tesseract instead of remote OCR, a salvaged ASR chunk, an
+  members are not listed, the archive is), `rate_limited` (the file whose call hit the retry limit). Degraded output (a page whose OCR or layout call failed, a salvaged ASR chunk, an
   uncaptioned figure) is only a note, not a failure. A `done` job can have a non-empty `failed`. `reason` is untrusted and capped. See also: [Plan: Thin sidecars](implemented-plans/thin-sidecars.md)
 - The reason a job failed is `error` in `status.json`, not in the index. A job stopped by `CADMUS_PARSER_MAX_RETRY_TIME` / `_MAX_RETRIES` has `error` = `parser exited with 3: rate limited: <feature> still busy after <n> s / <k> retries`; match on the prefix.
 
@@ -139,7 +139,8 @@ See also: [Plan: Env-only configuration](implemented-plans/env-only-config.md)
 | `CADMUS_LAYOUT_DEFAULT_CHAIN`, `CADMUS_LAYOUT_ALLOWED` | parser | (the parser gets `CADMUS_LAYOUT_CHAIN` = the profiles the job named, in order, `[{name, url, token}]`) profile names: the chain used when a job asks for `layout` without naming profiles; the profiles a job may name (unset = all, a one-name list forces that profile) |
 | `CADMUS_LAYOUT_PROFILES`, `CADMUS_LAYOUT_MAX_BODY`, `CADMUS_LAYOUT_MAX_CONCURRENT`, `CADMUS_LAYOUT_TIMEOUT` | layout-sidecar | its own profile table (see Figure extraction below), usage reporting, caps |
 | `CADMUS_LAYOUT_TIMEOUT`, `CADMUS_LAYOUT_BUSY_WAIT` | parser (forwarded) | seconds per sidecar call (default 120); first wait on a 503 (default 3, doubling, jittered) |
-| `CADMUS_OCR_LANGS`, `CADMUS_OCR_DEFAULT_LANGS` | parser (forwarded) | installed Tesseract packs; the default languages (BCP 47) a job gets when it selects none: see [OCR languages](parser-image.md#ocr-languages) |
+| `CADMUS_OCR_MIN_CHARS`, `CADMUS_OCR_DPI`, `CADMUS_OCR_MAX_PAGES`, `CADMUS_OCR_MAX_SIDE` | parser (forwarded) | a PDF text layer of at least this many characters (20) counts as a text layer; render DPI (200); pages OCRed per file (50); longest side sent to the models (2048) |
+| `CADMUS_OCR_ROUTE_*`, `CADMUS_OCR_FRAMES_*`, `CADMUS_LAYOUT_IMAGE_*` | overlay / sidecar | the same variables as `CADMUS_OCR_*` / `CADMUS_LAYOUT_*` for the further sidecar instances of the `ocr-route`, `ocr-frames` and `layout-image` features (`_PROFILES`, `_TIMEOUT`, `_MAX_BODY`, ...) |
 | `CADMUS_PARSE_POOL_SIZE` | parser | parsers per replica (default 4); a full replica answers 503 |
 | `CADMUS_PARSE_UID_BASE` | parser | first pool uid (default 20000) |
 | `CADMUS_PARSE_SCRATCH` | parser | scratch area (default `/scratch`; an anonymous volume) |
@@ -219,14 +220,14 @@ See also: [Plan: ASR](implemented-plans/04-asr.md)
 
 ## Frame OCR
 
-`features: {"ocr": "<profile>"}` also turns on `frame-ocr`: the OCR engine of images and scanned PDFs (Tesseract, the OCR sidecar when the result is poor; same `OCR_*` settings) run over one
+`features: {"ocr": "<profile>"}` or `{"ocr-frames": "<profile>"}` turns on `frame-ocr`: the remote OCR (the `ocr-frames` profile when the job has one, a small fast model, else its `ocr` profile) run over one
 frame pass of a video's frame store ([media-decode](implemented-plans/02-media-decode.md)). Options, `options["frame-ocr"]`: `pass` (the stem of a `frame_passes` file such as `full-0.5`; default
 the highest-resolution pass with fps <= 1, else the highest-resolution one), `change_threshold` (0.02; a frame whose downscaled grey image differs from the last OCRed one by less than this
 mean fraction is not OCRed, it extends the current entry), `max_frames` (5000 OCR runs; a note on the input's entry says when it was reached, the output holds what was read before).
 
-Output, `frame-ocr/<file.rel>/ocr.json`: `[{"t_start": 12.0, "t_end": 18.0, "text": "...", "conf": 71, "engine": "tesseract|remote"}]`; consecutive near-identical results (ratio >= 0.9) are one
-entry, an empty result ends it, `conf` is null for `remote`. Nothing is written for images, audio, or a video without a frame pass.
-See also: [Plan: Frame OCR](implemented-plans/06-frame-ocr.md)
+Output, `frame-ocr/<file.rel>/ocr.json`: `[{"t_start": 12.0, "t_end": 18.0, "text": "...", "conf": null, "engine": "remote"}]`; consecutive near-identical results (ratio >= 0.9) are one
+entry, an empty result ends it. A failed frame call is an empty result and one note. Nothing is written for images, audio, or a video without a frame pass.
+See also: [Plan: Frame OCR](implemented-plans/06-frame-ocr.md), [Plan: MinerU + LightOn OCR](implemented-plans/ocr-models.md)
 
 ## Caption
 
@@ -265,32 +266,40 @@ See also: [Plan: media-markdown](implemented-plans/media-markdown.md), [Plan: Fi
 
 ## Figure extraction
 
-`features: {"layout": ["cheap", "docling"]}` (a chain; the first profile whose answer is *reliable* stands, the last one's stands whatever it is) finds the pictures on **scanned pages**
-(a scanned PDF page, or an image file as page 1) and keeps each as an image member that goes through the normal image chain (thumbnail, metadata, `caption`, OCR). Layout runs on a page only
-when Tesseract found at least `min_text_chars` (200) characters on it: the images of PDF pages are handled separately (below). With no
+**OCR pipeline** (all models remote; every `ocr`/`layout` call below is a sidecar). For each **scanned page** (a scanned PDF page, or an image file as page 1) the parser (1) optionally asks the `ocr-route` profile
+(a small OCR model, the page at native size) to read it and counts the words of three or more letters: fewer than `router_min_words` (20) = an **image page**, otherwise a **text page** (no `ocr-route`
+feature, or a failed read, = text page, with a note); (2) on a **text page** runs the `ocr` profile (the page text) and the `layout` chain (figure boxes) in parallel; on an **image page** the text is empty
+(a note says so) and the boxes come from the `layout-image` chain only. Orientation: the whole page is classified once (`PP-LCNet_x1_0_doc_ori`, CPU, in the parser; used only when its score is at least
+`orient_min_score` 0.6; skipped with no note when the classifier is not installed, with a note when it fails) and every crop, cut from the unrotated full-resolution page, is rotated by the angle.
+A box whose crop is almost entirely black (at least `max_black_frac` 0.95 of its pixels below luminance `dark` 16) is a **redaction**: no file, no link, recorded with `"kind": "redaction"`.
+The text is the `ocr` profile's, followed by the figure links `![](page-0003/fig-1.png)` in reading order (the OCR text has no positions). A call that fails never fails the parse: that part is empty,
+a note names it, and `pages.json` sets `ocr_failed` / `layout_failed` for the page; a reply cut at the profile's `max_tokens` is kept with a note. `options["ocr"]["langs"]` is ignored (with one note): the
+models detect the language themselves.
+
+`features: {"layout": ["mineru"]}` (a chain; the first profile whose answer is *reliable* stands, the last one's stands whatever it is) finds the pictures on **scanned pages**
+and keeps each as an image member that goes through the normal image chain (thumbnail, metadata, `caption`, OCR). Layout runs for every scanned page when the job asked for it (there is no text gate any more).
+`layout-image` names the chain of the image route (e.g. `["granite"]`; no default). With no
 `layout` feature (or no profile configured) nothing changes. A page goes to the next profile when a profile returned no region at all, or its confidence is below the profile's `escalate_below`
-(the page-level `score` of the engine, else the mean of its boxes; defaults `yolo-onnx` 0.5, `docling-serve` 0.5, `openai-vlm` none), or on any error or 502; a 503 is waited out. The operator
+(the page-level `score` of the engine, else the mean of its boxes; defaults `yolo-onnx` 0.5, `docling-serve` 0.5, `openai-vlm` and `mineru` none), or on any error or 502; a 503 is waited out. The operator
 decides which profiles exist, the default chain and the allowed set (`LAYOUT_*` above); the job picks its chain among them (`["docling"]` = Docling required, no silent fallback).
 
-Options, `options["page-ocr"]`: `min_text_chars` (200), `max_side` (2000, the page is downscaled for detection; crops are cut from the full-resolution page), `score_min` (0.3), `min_side` (64 px),
-`min_area_frac` (0.01 of the page), `max_figures` (30 per page), `max_figure_members` (per file; tightens the answering profile's own cap: `yolo-onnx` 2000, `docling-serve` 1000, `openai-vlm` 200),
-`workers` (4). Languages, `options["ocr"]["langs"]`: [OCR languages](parser-image.md#ocr-languages).
+Options, `options["page-ocr"]`: `max_side` (2048, the page is downscaled for the models; crops are cut from the full-resolution page), `score_min` (0.3), `min_side` (64 px),
+`min_area_frac` (0.01 of the page), `max_figures` (30 per page), `max_figure_members` (per file; tightens the answering profile's own cap: `yolo-onnx` 2000, `docling-serve` 1000, `mineru` 1000, `openai-vlm` 200),
+`workers` (4), `router_min_words` (20), `orient_min_score` (0.6), `max_black_frac` (0.95), `dark` (16).
 
 Output: the crops are members of the real file, `doc.pdf.d/page-0003/fig-1.png` (`page-0001/…` for an image), in page order; `members` keeps each crop as
-`original/<rel>`. `figures/<file.rel>/figures.json` (when anything was found): `[{"page", "label": "picture|table", "member" (null when not extracted), "bbox" [x0, y0, x1, y1] in pixels of the
-full-resolution page, "page_size", "score", "profile", "engine"}]`. Notes name the profile that answered and any escalation (`d.pdf: page 3: layout docling (escalated from cheap)`). A failure never fails
-the parse: the page keeps its OCR text and a note says why. Past the cap the remaining figures are not extracted and a note says so. A `docling-serve` profile with `mode: full` also gives the page text
-(reading order, headings, tables as Markdown, `![](page-0003/fig-1.png)` links) which **replaces** that page's Tesseract/`ocr` text, and tables as `page-0003/table-1.md` members; other profiles never change the page text.
+`original/<rel>`. `figures/<file.rel>/figures.json` (when anything was found): `[{"page", "label": "picture|table", "kind"? ("redaction"), "member" (null when not extracted), "bbox" [x0, y0, x1, y1] in pixels of the
+full-resolution page, "page_size", "score", "profile", "engine"}]`. Notes name the profile that answered and any escalation (`d.pdf: page 3: layout docling (escalated from cheap)`). Past the cap the remaining figures are not extracted and a note says so. A `docling-serve` profile with `mode: full` also gives the page text
+(reading order, headings, tables as Markdown, `![](page-0003/fig-1.png)` links) which **replaces** that page's `ocr` text, and tables as `page-0003/table-1.md` members; other profiles never change the page text.
 
 **Images of PDF pages.** Per page: (1) a text layer's pdfium text is always the page text. (2) When the union of the page's image objects covers at least `min_object_cover` (0.9) of it, the page is a
-scan: it is OCRed (also with a text layer; the OCR text is appended to the layer text, not de-duplicated) and one Tesseract pass puts it in a tier: **C** text >= `min_text_chars` (layout crops as above),
-**A** less text and word coverage <= `text_cover` (0.01), **B** less text and more coverage; A and B never run layout and give one **full-page figure** `page-NNNN/fig-1.png` (the embedded object at native
-resolution when one covers >= 0.9, else the render). (3) Every embedded image object of a non-scan page is extracted on its own at native resolution, text layer or not. All of them are figure members
+scan: it is OCRed (also with a text layer; the OCR text is appended to the layer text, not de-duplicated) through the page flow above; there are no tiers and no full-page figure: a photo page gets the
+boxes of the image route (a whole-page box when it is a whole-page photo). (3) Every embedded image object of a non-scan page is extracted on its own at native resolution, text layer or not. All of them are figure members
 (`label: "picture"`), captioned by the normal image chain when `caption` is on. Filtered out, with a note: area below `min_area_frac`, blank (pixel stddev below `min_stddev`, 2), a repeat within the file.
-`max_figures` and `max_figure_members` apply. New `options["page-ocr"]`: `text_cover`, `min_object_cover`, `min_stddev`. `images/<file.rel>/pages.json`: `[{"page", "coverage", "tier", "text_chars",
-"word_cover", "candidates": [{"kind": "page|object", "member", "skipped": null|"small"|"blank"|"duplicate"|"extract-failed"|"cap"}]}]`.
-See also: [Plan: Page images](implemented-plans/page-images.md)
+`max_figures` and `max_figure_members` apply. `images/<file.rel>/pages.json`: `[{"page", "coverage", "route": "text|image"|null, "words", "ocr_failed", "layout_failed", "candidates": [{"kind": "object|redaction", "member",
+"skipped": null|"small"|"blank"|"duplicate"|"extract-failed"|"cap", "bbox"? (redactions)}]}]`.
+See also: [Plan: Page images](implemented-plans/page-images.md), [Plan: MinerU + LightOn OCR](implemented-plans/ocr-models.md)
 
-The `layout-sidecar` profile table (`CADMUS_LAYOUT_PROFILES`): `{name: {engine: yolo-onnx|docling-serve|openai-vlm, escalate_below?, max_figure_members?, ...}}` with `yolo-onnx`: `model_path` (a file in the image: weights are baked in at build time), `score_min?`, `input_size?`,
-`classes?`, `label_map?`; `docling-serve`: `base_url` (directly, or a LiteLLM pass-through route), `auth`, `mode: layout|full`, `lang_map?`; `openai-vlm`: `base_url`, `model`, `auth`, `prompt?`, `format: json|doctags`.
+The `layout-sidecar` profile table (`CADMUS_LAYOUT_PROFILES`): `{name: {engine: yolo-onnx|docling-serve|openai-vlm|mineru, escalate_below?, max_figure_members?, ...}}` with `yolo-onnx`: `model_path` (a file in the image: weights are baked in at build time), `score_min?`, `input_size?`,
+`classes?`, `label_map?`; `docling-serve`: `base_url` (directly, or a LiteLLM pass-through route), `auth`, `mode: layout|full`, `lang_map?`; `openai-vlm`: `base_url`, `model`, `auth`, `prompt?`, `format: json|doctags`, `max_tokens?`; `mineru`: `base_url`, `model`, `auth` (the OpenAI-compatible server of MinerU2.5; layout pass only).
 See also: [Plan: Figure extraction](implemented-plans/figure-extraction.md)

@@ -1,7 +1,8 @@
-"""OCR (docs/implemented-plans/ocr-hybrid.md). pytesseract and the sidecar are faked: no binary, no network."""
+"""OCR (docs/implemented-plans/ocr-models.md). The sidecar is faked: no network."""
 
 import io
 import os
+import sys
 
 import pytest
 
@@ -15,13 +16,6 @@ def png() -> bytes:
     b = io.BytesIO()
     Image.new("RGB", (40, 40), "white").save(b, "PNG")
     return b.getvalue()
-
-
-def fake_tess(monkeypatch, words, conf):
-    pt = pytest.importorskip("pytesseract")
-    d = {"text": words, "conf": [conf] * len(words), "block_num": [1] * len(words), "par_num": [1] * len(words),
-         "line_num": [1] * len(words), "width": [10] * len(words), "height": [5] * len(words)}
-    monkeypatch.setattr(pt, "image_to_data", lambda *a, **k: d)
 
 
 class Ctx:
@@ -39,46 +33,49 @@ def run(notes):
     return page_ocr.plain_image_text(png(), "a.png", Ctx(), Notes(notes))
 
 
-def test_confident_tesseract_wins(monkeypatch):
-    fake_tess(monkeypatch, ["Hello", "wonderful", "world", "again"], 91)
-    monkeypatch.delenv("CADMUS_OCR_URL", raising=False)
-    n = []
-    assert run(n) == "Hello wonderful world again" and n == ["a.png: ocr tesseract (conf 91)"]
-
-
-def test_weak_result_kept_without_sidecar(monkeypatch):
-    fake_tess(monkeypatch, ["x"], 38)
-    monkeypatch.delenv("CADMUS_OCR_URL", raising=False)
-    n = []
-    assert run(n) == "x" and n == ["a.png: ocr tesseract (conf 38)"]
-
-
-def test_weak_result_goes_remote_and_wins(monkeypatch):
-    fake_tess(monkeypatch, ["x"], 38)
+def remote(monkeypatch, fn):
     monkeypatch.setenv("CADMUS_OCR_URL", "http://s")
     monkeypatch.setenv("CADMUS_OCR_TOKEN", "t")
-    monkeypatch.setattr(ocr, "remote_ocr", lambda img, ct="image/png", tags=None: "remote text")
+    monkeypatch.setattr(ocr, "remote_ocr", fn)
+
+
+def test_text_comes_from_the_remote_and_no_ocr_means_no_text(monkeypatch):
+    monkeypatch.delenv("CADMUS_OCR_URL", raising=False)
+    n = []
+    assert run(n) == "" and n == []
+    remote(monkeypatch, lambda img, role="ocr", ct="image/png": ("remote text", False))
     n = []
     assert run(n) == "remote text" and n == ["a.png: ocr remote"]
 
 
-def test_remote_failure_keeps_tesseract(monkeypatch):
-    fake_tess(monkeypatch, ["x"], 38)
-    monkeypatch.setenv("CADMUS_OCR_URL", "http://s")
-    monkeypatch.setenv("CADMUS_OCR_TOKEN", "t")
-
+def test_remote_failure_and_truncation_are_noted_never_raised(monkeypatch):
     def boom(*a, **k):
         raise TimeoutError
 
-    monkeypatch.setattr(ocr, "remote_ocr", boom)
+    remote(monkeypatch, boom)
     n = []
-    assert run(n) == "x" and n == ["a.png: ocr tesseract (conf 38), remote failed: TimeoutError"]
+    assert run(n) == "" and n == ["a.png: ocr failed (TimeoutError): text empty"]
+    remote(monkeypatch, lambda *a, **k: ("cut", True))
+    n = []
+    assert run(n) == "cut" and "truncated" in n[0]
+
+
+def test_png_prep_is_rgb_lanczos_downscaled_never_upscaled():
+    big = Image.open(io.BytesIO(ocr._png(Image.new("L", (4096, 1024)))))
+    assert big.mode == "RGB" and big.size == (2048, 512)
+    assert Image.open(io.BytesIO(ocr._png(Image.new("RGBA", (100, 50))))).size == (100, 50)
+    assert Image.open(io.BytesIO(ocr._png(Image.new("RGB", (4096, 1024)), native=True))).size == (4096, 1024)
 
 
 def test_oversize_image_noted_not_failed(monkeypatch):
+    remote(monkeypatch, lambda *a, **k: pytest.fail("not sent"))
     monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
     n = []
     assert run(n) == "" and "too large" in n[0]
+
+
+def test_word_count_strips_markup():
+    assert ocr.count_words("<b>Hello</b> wonderful ![](page-0001/fig-1.png) ab 12 world") == 3
 
 
 @pytest.mark.skipif(not os.path.isdir(os.path.join(os.path.dirname(__file__), "..", "..", "ocr-sidecar")), reason="ocr-sidecar/ not next to server/")
@@ -110,7 +107,7 @@ def test_ocr_client_talks_to_the_sidecar(monkeypatch):
         assert not ocr.enabled()
         monkeypatch.setenv("CADMUS_OCR_URL", f"http://127.0.0.1:{port}")
         monkeypatch.setenv("CADMUS_OCR_TOKEN", "tk")
-        assert ocr.enabled() and ocr.remote_ocr(b"\x89PNG") == "OCR text"
+        assert ocr.enabled() and ocr.remote_ocr(b"\x89PNG") == ("OCR text", False)
         monkeypatch.setenv("CADMUS_OCR_TOKEN", "other")
         with pytest.raises(Exception):
             ocr.remote_ocr(b"\x89PNG")
@@ -135,7 +132,9 @@ def documents(monkeypatch, tmp_path, words):
     f.write_bytes(png())
     monkeypatch.setattr(parse, "_ctype", lambda file, ctx: "image/png")
     monkeypatch.setattr(extract, "file_to_markdown", lambda *a: pytest.fail("markitdown must not run for images"))
-    monkeypatch.setattr(ocr, "ocr_engine", lambda img, langs=None: (words, None, "fake", "fake"))
+    monkeypatch.setenv("CADMUS_OCR_URL", "http://s")
+    monkeypatch.setenv("CADMUS_OCR_TOKEN", "t")
+    monkeypatch.setattr(ocr, "remote_ocr", lambda *a, **k: (words, False))
     s = Sink()
     parse.Documents().process(s, NS(path=str(f), rel="a.png", size=1), Ctx())
     return s
@@ -143,8 +142,54 @@ def documents(monkeypatch, tmp_path, words):
 
 def test_image_without_text_writes_nothing(monkeypatch, tmp_path):
     s = documents(monkeypatch, tmp_path, "")
-    assert s.files == {} and s.infos == [] and s.notes == ["a.png: ocr fake"]
+    assert s.files == {} and s.infos == [] and s.notes == ["a.png: ocr remote"]
 
 
 def test_image_with_text_writes_md(monkeypatch, tmp_path):
     assert documents(monkeypatch, tmp_path, "Hello").files["parsed/a.png.md"] == b"Hello"
+
+
+def test_frame_text_prefers_the_frames_profile_and_is_empty_without_any(monkeypatch):
+    roles = []
+    monkeypatch.setattr(ocr, "remote_ocr", lambda img, role="ocr", ct="image/png": (roles.append(role), False) and ("t", False))
+    for v in ("CADMUS_OCR_URL", "CADMUS_OCR_FRAMES_URL"):
+        monkeypatch.delenv(v, raising=False)
+    assert ocr.frame_text(Image.new("RGB", (8, 8))) == "" and roles == []
+    monkeypatch.setenv("CADMUS_OCR_URL", "http://s")
+    monkeypatch.setenv("CADMUS_OCR_TOKEN", "t")
+    ocr.frame_text(Image.new("RGB", (8, 8)))
+    monkeypatch.setenv("CADMUS_OCR_FRAMES_URL", "http://f")
+    monkeypatch.setenv("CADMUS_OCR_FRAMES_TOKEN", "t")
+    ocr.frame_text(Image.new("RGB", (8, 8)))
+    assert roles == ["ocr", "ocr-frames"]
+
+
+FAKE_WORKER = """
+import json, sys
+print(json.dumps({"ready": True}), flush=True)
+for line in sys.stdin:
+    print(json.dumps({"angle": 270, "score": 0.9 if json.loads(line)["path"].endswith(".png") else 0}), flush=True)
+"""
+
+
+def test_orientation_worker_protocol_failure_and_no_classifier(monkeypatch, tmp_path):
+    img, o = Image.new("RGB", (20, 20)), {"orient_min_score": 0.6}
+    monkeypatch.setattr(ocr, "_worker", None)
+    monkeypatch.setattr(ocr, "ORIENT_MODEL", str(tmp_path / "none"))
+    n = []
+    assert ocr.orientation(img, o, n) == 0 and n == []  # no weights in the image: silently upright, no process
+    (tmp_path / "m").mkdir()
+    monkeypatch.setattr(ocr, "ORIENT_MODEL", str(tmp_path / "m"))
+    script = tmp_path / "w.py"
+    script.write_text(FAKE_WORKER)
+    monkeypatch.setattr(ocr, "ORIENT_CMD", [sys.executable, str(script)])
+    try:
+        assert ocr.orientation(img, o, n) == 270 and ocr.orientation(img, o, n) == 270 and n == []  # one process answers both
+        assert ocr.orientation(img, {"orient_min_score": 0.95}, n) == 0  # unsure
+    finally:
+        ocr._worker.kill()
+    monkeypatch.setattr(ocr, "_worker", None)
+    monkeypatch.setattr(ocr, "ORIENT_CMD", [sys.executable, "-c", "import sys; sys.exit(3)"])
+    assert ocr.orientation(img, o, n) == 0 and n == ["orientation failed (RuntimeError): crops not rotated"] and ocr._worker is False
+    n.clear()
+    assert ocr.orientation(img, o, n) == 0 and n == []  # not retried

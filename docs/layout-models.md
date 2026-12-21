@@ -18,6 +18,20 @@ Sources: the Hugging Face model cards and file trees, read in November 2026. Siz
 | YOLO11n DocLayNet, [avbiswas](https://huggingface.co/avbiswas/yolo11n-doclaynet) (`.pt`) | 5.6 MB | AGPL-3.0 | No |
 | YOLOv10m DocLayNet, [Oblix](https://huggingface.co/Oblix/yolov10m-doclaynet_ONNX_document-layout-analysis) (ONNX) | 62 MB | no licence tag shown (card not fetched) | No |
 
+## Models of the OCR pipeline
+
+See also: [Plan: MinerU + LightOn OCR](implemented-plans/ocr-models.md). All reached over an OpenAI-compatible API (upstream or served by the operator); licences are the guide's statement (Apache-2.0 for all), to be re-checked on each model card when a revision is pinned.
+
+| Model | Role | Where it runs | Pin |
+|---|---|---|---|
+| `opendatalab/MinerU2.5-Pro-2604-1.2B` | figure boxes of text pages (`layout`, engine `mineru`) | remote (1.2 B, ~2.3 GB) | `d3f5e08d073c21466bbabe21c71bb1e9c2e595da` (the guide recorded none; this is the one run in the spike) |
+| `lightonai/LightOnOCR-3-4B` | page text (`ocr`) | remote, needs a GPU (~9 GB bf16) | `b71010f095dc3735de7ee6b9969bff8f8f50b39a` |
+| `PaddlePaddle/PaddleOCR-VL-1.8` | the router read (`ocr-route`) | remote | `104b2c073daf3dd0fa96d2f1eca46c5002f0e6f5` |
+| `ibm-granite/granite-docling-258M` | figure boxes of image pages (`layout-image`, `openai-vlm` + doctags) | remote | `cfc93c2fafd4b19bc7ea2f4206d4579d0ab9de6a` |
+| `PaddlePaddle/PP-LCNet_x1_0_doc_ori` | page orientation (crops are rotated upright) | in the parser image, CPU, in a child process (it segfaults beside onnxruntime) | `d3b95a6dff5fe8a94f2748e12b61cb26818a0df8` |
+
+Measured on one L4 with vLLM 0.31.0 (8 real pages): LightOn 3-60 s a page, MinerU 4-9 s, PaddleOCR-VL ~3.5 s, Granite ~2 s; MinerU on 8 vCPUs ~120 s. Licences read from the model cards: Apache-2.0 for all four. The guide's numbers (box F1 0.56 against Chandra's 0.73, pixel IoU 0.81, mostly small figures; router IoU 0.874) come from `transformers` on 23 pages and are not re-measured on this stack.
+
 ## Notes
 
 - **"Paddle only"**: the repo ships PaddlePaddle's native inference format (`inference.pdiparams`, `inference.json`, `inference.yml`), no ONNX. It needs a `paddle2onnx` conversion first (Paddle2ONNX and paddlepaddle are Apache-2.0).

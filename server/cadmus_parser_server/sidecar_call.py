@@ -28,14 +28,18 @@ def _limit(name: str) -> float | None:
 
 
 def post(url: str, body: bytes, headers: dict, timeout: float, feature: str) -> bytes:
-    """The response body of POST `url`; waits (jittered) while the sidecar answers 503. Raises RateLimited past a set limit, any other error as it is."""
+    return post_with_headers(url, body, headers, timeout, feature)[0]
+
+
+def post_with_headers(url: str, body: bytes, headers: dict, timeout: float, feature: str) -> tuple[bytes, dict]:
+    """(response body, response headers with lower-case names) of POST `url`; waits (jittered) while the sidecar answers 503. Raises RateLimited past a set limit, any other error as it is."""
     base = BUSY_WAIT if BUSY_WAIT is not None else float(os.environ.get(f"CADMUS_{feature.upper()}_BUSY_WAIT") or 3)
     max_time, max_retries = _limit("CADMUS_PARSER_MAX_RETRY_TIME"), _limit("CADMUS_PARSER_MAX_RETRIES")
     waited, retries = 0.0, 0
     while True:
         try:
             with urllib.request.urlopen(urllib.request.Request(url, data=body, method="POST", headers=headers), timeout=timeout) as r:  # no proxy variable is honoured here: there is none
-                return r.read()
+                return r.read(), {k.lower(): v for k, v in r.headers.items()}
         except urllib.error.HTTPError as e:
             if e.code != 503:
                 raise

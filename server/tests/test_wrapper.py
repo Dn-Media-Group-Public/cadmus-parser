@@ -568,3 +568,21 @@ def test_layout_chain_default_allowed_and_one_usage_record_per_profile(service, 
     assert json.loads(j.index()["notes"]) == [{"name": "docling", "url": "http://layout", "token": "job-docling"}]
     s2 = service(profiles=prof, parser_cmd=hostile("pass"))  # no default configured: `layout` without profiles is refused
     assert s2.job({"a.md": b"# a"}).post(features={"layout": []}).status_code == 400
+
+
+def test_role_features_ocr_route_frames_and_layout_image_chain(service, monkeypatch):
+    monkeypatch.setattr(wrapper, "sidecar_call", lambda p, method, path, body=None: {"token": "job-" + body["profile"]} if method == "POST" else {"calls": [], "truncated": False})
+    side = {"url": "http://x", "token": "t", "admin_token": "adm"}
+    prof = {"ocr-route": {"r": {**side, "url": "http://route"}}, "ocr-frames": {"f": {**side, "url": "http://frames"}}, "layout-image": {"granite": {**side, "url": "http://img"}}, "layout": {"mineru": side}}
+    s = service(profiles=prof, layout_default=["mineru"], parser_cmd=hostile(
+        "os.write(1, json.dumps({'note': json.dumps({k: v for k, v in os.environ.items() if k.startswith(('CADMUS_OCR_', 'CADMUS_LAYOUT_'))})}).encode() + b'\\n')"))
+    j = s.job({"a.md": b"# a"})
+    assert j.post(features={"layout-image": []}).status_code == 400  # no default for the image chain
+    assert j.post(features={"layout-image": ["mineru"]}).status_code == 400  # a profile of another feature
+    assert j.post(features={"ocr-route": "nope"}).status_code == 400
+    assert j.post(features={"ocr-route": "r", "ocr-frames": "f", "layout-image": "granite", "layout": []}).status_code == 202
+    j.wait()
+    env = json.loads(j.index()["notes"])
+    assert env["CADMUS_OCR_ROUTE_URL"] == "http://route" and env["CADMUS_OCR_FRAMES_URL"] == "http://frames" and "CADMUS_OCR_URL" not in env
+    assert json.loads(env["CADMUS_LAYOUT_IMAGE_CHAIN"]) == [{"name": "granite", "url": "http://img", "token": "job-granite"}]
+    assert json.loads(env["CADMUS_LAYOUT_CHAIN"])[0]["name"] == "mineru"

@@ -45,6 +45,31 @@ def test_sidecar_only_when_profiles_set_and_tokens_are_derived_on_both_sides():
     assert parser_env["CADMUS_ASR_FALLBACK_TABLE"] == parser_env["CADMUS_ASR_TABLE"] and parser_env["CADMUS_CAPTION_FALLBACK_TABLE"] == parser_env["CADMUS_CAPTION_TABLE"]
 
 
+def test_role_sidecars_are_instances_of_the_base_sidecar():
+    doc = overlay.overlay({**BASE, "CADMUS_OCR_ROUTE_PROFILES": PROFILES, "CADMUS_LAYOUT_IMAGE_PROFILES": PROFILES, "CADMUS_LAYOUT_IMAGE_MAX_CONCURRENT": "4", "CADMUS_IMAGE_TAG": "7"})
+    assert set(doc["services"]) == {"parser", "ocr-route-sidecar", "layout-image-sidecar"}
+    r, li = doc["services"]["ocr-route-sidecar"], doc["services"]["layout-image-sidecar"]
+    assert r["image"] == "cadmus-parser-ocr-sidecar:7" and li["image"] == "cadmus-parser-layout-sidecar:7" and r["networks"] == ["parse-ocr-route", "public"]
+    assert json.loads(r["environment"]["CADMUS_OCR_PROFILES"])["fast"]["token"] == overlay.derive("w-secret", "ocr-route", "fast")  # the variables the sidecar code reads; role-specific tokens
+    assert li["environment"]["CADMUS_LAYOUT_MAX_CONCURRENT"] == "4" and "CADMUS_LAYOUT_IMAGE_PROFILES" not in li["environment"]
+    table = json.loads(doc["services"]["parser"]["environment"]["CADMUS_OCR_ROUTE_TABLE"])
+    assert table["fast"]["url"] == "http://ocr-route-sidecar:8080" and table["fast"]["token"] == overlay.derive("w-secret", "ocr-route", "fast")
+    assert overlay.derive("w-secret", "ocr-route", "fast") != overlay.derive("w-secret", "ocr", "fast")
+
+
+def test_serving_containers_only_when_enabled_pinned_and_reachable_by_the_sidecars():
+    assert set(overlay.overlay({**BASE, "CADMUS_OCR_PROFILES": PROFILES})["services"]) == {"parser", "ocr-sidecar"}  # nothing by default
+    doc = overlay.overlay({**BASE, "CADMUS_OCR_PROFILES": PROFILES, "CADMUS_ASR_PROFILES": PROFILES, "CADMUS_SERVE_LIGHTON": "1", "CADMUS_SERVE_MINERU": "1", "CADMUS_SERVE_MINERU_ARGS": "--max-model-len 4096",
+                           "CADMUS_SERVE_PLACEMENT": "node.labels.gpu == true"})
+    assert {n for n in doc["services"] if n.startswith("serve-")} == {"serve-lighton", "serve-mineru"}
+    lo = doc["services"]["serve-lighton"]
+    assert lo["image"].startswith("vllm/vllm-openai:v") and lo["command"][:3] == ["lightonai/LightOnOCR-3-4B", "--revision", "b71010f095dc3735de7ee6b9969bff8f8f50b39a"] and "8000" in lo["command"]
+    assert doc["services"]["serve-mineru"]["command"][-2:] == ["--max-model-len", "4096"] and lo["deploy"]["placement"]["constraints"] == ["node.labels.gpu == true"]
+    assert lo["networks"] == ["serve", "public"] and "serve" in doc["services"]["ocr-sidecar"]["networks"] and "serve" not in doc["services"]["parser"]["networks"] if "networks" in doc["services"]["parser"] else True
+    assert doc["networks"]["serve"] == {"driver": "overlay", "internal": True} and doc["volumes"] == {"cadmus-models": {}}
+    assert "serve" not in overlay.overlay({**BASE, "CADMUS_ASR_PROFILES": PROFILES, "CADMUS_SERVE_GRANITE": "1"})["services"]["asr-sidecar"]["networks"]  # only the ocr and layout sidecars talk to them
+
+
 def test_no_secret_reaches_a_service_that_does_not_need_it():
     doc = overlay.overlay({**BASE, "CADMUS_OCR_PROFILES": PROFILES, "CADMUS_ASR_PROFILES": PROFILES, "CADMUS_PROXY_TOKEN": "p", "CADMUS_DEV_STORE": "s:1"})
     assert not [k for k in doc["services"]["parser"]["environment"] if k.endswith("_PROFILES")]  # upstream keys never on the parser
@@ -96,8 +121,8 @@ def test_config_env_example_documents_every_admin_facing_variable():
         for f in fs:
             if f.endswith((".py", ".yml", ".sh")) or f == "Dockerfile":
                 used |= set(re.findall(r"CADMUS_[A-Z0-9_]+", open(os.path.join(d, f)).read()))
-    internal = {"CADMUS_URL", "CADMUS_TOKEN", "CADMUS_PROXY_HOST", "CADMUS_REPLICA_ID", "CADMUS_PARSE_SCRATCH", "CADMUS_PARSE_UID_BASE", "CADMUS_PARSE_PORT", "CADMUS_LAYOUT_CHAIN"}
-    is_internal = lambda v: v.endswith("_") or v in internal or re.fullmatch(r"CADMUS_(OCR|ASR|CAPTION|LAYOUT)(_FALLBACK)?(_URL|_TOKEN|_TABLE|_ADMIN_TOKEN|_PORT)?|CADMUS_(ASR|CAPTION)_FALLBACK", v)  # noqa: E731
+    internal = {"CADMUS_URL", "CADMUS_TOKEN", "CADMUS_PROXY_HOST", "CADMUS_REPLICA_ID", "CADMUS_PARSE_SCRATCH", "CADMUS_PARSE_UID_BASE", "CADMUS_PARSE_PORT", "CADMUS_LAYOUT_CHAIN", "CADMUS_LAYOUT_IMAGE_CHAIN"}
+    is_internal = lambda v: v.endswith("_") or v in internal or re.fullmatch(r"CADMUS_(OCR|OCR_ROUTE|OCR_FRAMES|ASR|CAPTION|LAYOUT|LAYOUT_IMAGE)(_FALLBACK)?(_URL|_TOKEN|_TABLE|_ADMIN_TOKEN|_PORT)?|CADMUS_(ASR|CAPTION)_FALLBACK", v)  # noqa: E731
     documented = set(re.findall(r"^#?(CADMUS_[A-Z0-9_]+)=", open(os.path.join(root, "config.env.example")).read(), re.M))
     assert "CADMUS_PARSE_LIMITS" in used and "CADMUS_OCR_PROFILES" in used  # the scan found the code
     assert {v for v in used if not is_internal(v)} - documented == set()

@@ -193,3 +193,20 @@ def test_there_is_no_concurrency_cap():
         assert all(r.status_code == 200 for r in rs)
     asyncio.run(go())
     assert peak == 12
+
+
+def test_verbatim_empty_prompt_max_tokens_and_truncation():
+    profiles = {"l": {"token": "t", "base_url": "http://x/v1", "model": "m", "auth": "none", "prompt": "", "max_tokens": 50},
+                "p": {"token": "u", "base_url": "http://x/v1", "model": "m", "auth": "none", "prompt": "OCR:"}}
+    seen, finish = [], ["length"]
+
+    def upstream(request):
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "t"}, "finish_reason": finish[0]}]})
+    c = TestClient(sidecar.make_app(profiles, transport=httpx.MockTransport(upstream)))
+    h = {"Content-Type": "image/png", "X-Language": "nb"}
+    r = c.post("/process", content=PNG, headers={**h, "Authorization": "Bearer t"})
+    assert [x["type"] for x in seen[0]["messages"][0]["content"]] == ["image_url"] and seen[0]["max_tokens"] == 50 and r.headers["x-truncated"] == "1"  # no text part, no language hint
+    finish[0] = "stop"
+    r = c.post("/process", content=PNG, headers={**h, "Authorization": "Bearer u"})
+    assert seen[1]["messages"][0]["content"][0]["text"] == "OCR:" and "max_tokens" not in seen[1] and "x-truncated" not in r.headers

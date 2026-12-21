@@ -8,7 +8,7 @@ video go in; text, outlines and structured data come out, as artefacts in your o
 - **Everything to Markdown** with [markitdown](https://github.com/microsoft/markitdown): Word, Excel, PowerPoint, PDF, EPUB, CSV, JSON, XML, plain text ...
 - **Web pages**: HTML to Markdown with main-content extraction ([trafilatura](https://trafilatura.readthedocs.io/)), links made absolute from a base URL, plus a simplified main-content view
 - **Terse outline view** of every parsed document (headings, links, images) for cheap skimming
-- **OCR**: images and scanned PDF pages, Tesseract first, a remote multimodal model as the fallback for poor results; also the frames of a video (`frame-ocr`)
+- **OCR**: images and scanned PDF pages, all remote (LightOnOCR text, MinerU figure boxes, a router for photo-only pages); also the frames of a video (`frame-ocr`)
 - **Figure extraction**: the pictures on scanned pages are detected (a cheap local model, Docling, or a vision model, as an ordered chain with escalation), cropped and kept as image members with their page position in `figures.json`; a full-page Docling profile also gives reading-order Markdown with tables ([figure extraction](docs/reference.md#figure-extraction)). OCR languages are selected per job ([OCR languages](docs/parser-image.md#ocr-languages))
 - **Speech to text (ASR)**: the audio of audio and video files, transcribed in chunks and merged into one transcript, primary model with a fallback profile ([ASR](docs/reference.md#asr))
 - **Captioning**: a description of each image and of windows of keyframes from a video, by a remote vision model with a fallback profile ([caption](docs/reference.md#caption))
