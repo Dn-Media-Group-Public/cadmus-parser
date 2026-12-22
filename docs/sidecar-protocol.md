@@ -54,10 +54,12 @@ what it contains, is the sidecar's own decision: it knows what could leak.
 Each sidecar defines its own size cap, concurrency and timeouts; there are no protocol-wide numbers. It **must** enforce some request-size limit and answer `413`
 when it is exceeded, and serve `GET /health`.
 
-`503` means "busy, retry later": the sidecar's upstream model is rate limiting (429) or overloaded (503), or a sidecar with local compute (layout) is at its concurrency limit.
+`503` means "busy, retry later": the sidecar's upstream model is rate limiting (429) or overloaded (503, or a 500 whose body says `Please try again in 30 seconds`: a
+scale-to-zero platform's overflow, answered with `Retry-After: 30` unless the upstream sent its own), or a sidecar with local compute (layout) is at its concurrency limit.
 It may carry `Retry-After: <seconds>`. The client waits and retries (a busy answer is not an attempt); see `CADMUS_PARSER_MAX_RETRY_TIME`. A sidecar with no local compute (ocr,
 asr, caption) has **no** concurrency limit: it streams the request body to the upstream (memory per request is about one chunk) and forwards the upstream's busy as `503`; a busy call
-records no usage row. 502/504 from the upstream stay `502`. See also: [Plan: Thin sidecars](implemented-plans/thin-sidecars.md)
+records no usage row. The layout sidecar forwards its upstream's busy the same way. Any other 500, and 502/504, from the upstream stay `502`.
+See also: [Plan: Thin sidecars](implemented-plans/thin-sidecars.md), [Plan: Upstream overflow retry](implemented-plans/upstream-overflow-retry.md)
 
 ## Upstream auth
 

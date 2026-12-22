@@ -26,8 +26,9 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "common"))  # the image has usage.py and upstream_auth.py beside this file
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "common"))  # the image has the common modules beside this file
 import upstream_auth  # noqa: E402
+from upstream_busy import busy_response  # noqa: E402
 from usage import Usage  # noqa: E402
 
 IMAGE_TYPES = ("image/png", "image/jpeg")
@@ -363,6 +364,9 @@ def make_app(profiles: dict, max_body: int = 10 << 20, max_concurrent: int = 2, 
             except upstream_auth.TokenError as e:  # never reached the model: no usage row
                 return JSONResponse({"error": str(e)}, 502)
             except Exception as e:  # noqa: BLE001  BadUpstream or a failed call: the parser escalates
+                # the upstream's answer: on an httpx error, or (mineru) the library error that BadUpstream wraps
+                if (refused := busy_response(getattr(e, "response", e.__cause__), "layout", name)) is not None:
+                    return refused
                 usage.record(job, **call, duration_ms=_ms(t0), outcome="error", unit="tokens" if engine in ("openai-vlm", "mineru") else "pages", input=0, output=0)
                 return JSONResponse({"error": f"upstream failed ({type(e).__name__}{': ' + str(e) if isinstance(e, BadUpstream) else ''})"}, 502)
             if engine in ("openai-vlm", "mineru"):

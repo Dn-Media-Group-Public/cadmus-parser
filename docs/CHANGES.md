@@ -1,5 +1,13 @@
 # Changes and migration
 
+## Upstream overflow retry
+
+See also: [Plan: Upstream overflow retry](implemented-plans/upstream-overflow-retry.md).
+
+- Fixed: an upstream 500 whose body says `Please try again in 30 seconds` (overflow of a scale-to-zero service) is busy: the ocr, asr, caption and layout sidecars answer `503` with `Retry-After`, and the parser waits and retries.
+- Fixed: the layout sidecar forwards an upstream 429 and 503 as `503` (they were `502`, never retried).
+- Rebuild the ocr, asr, caption and layout sidecar images. Pages already left empty need a forced re-parse.
+
 ## Bulk parsing fixes
 
 See also: [Plan: Bulk parsing fixes](implemented-plans/bulk-parsing-fixes.md).

@@ -23,6 +23,6 @@ RUN apt-get update \
  && useradd --system --no-create-home layout
 ENV PATH=/venv/bin:$PATH
 COPY --from=weights /models /models
-COPY common/egress_rules.py common/usage.py common/upstream_auth.py layout-sidecar/app.py layout-sidecar/start.py /app/
+COPY common/egress_rules.py common/usage.py common/upstream_auth.py common/upstream_busy.py layout-sidecar/app.py layout-sidecar/start.py /app/
 EXPOSE 8080
 ENTRYPOINT ["tini", "--", "python", "/app/start.py"]

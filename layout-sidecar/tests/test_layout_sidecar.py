@@ -6,6 +6,7 @@ import sys
 
 import httpx
 import numpy as np
+import pytest
 from PIL import Image
 from starlette.testclient import TestClient
 
@@ -184,3 +185,35 @@ def test_mineru_usage_is_recorded_in_tokens_with_a_duration(monkeypatch):
     assert app.post("/process", content=png(), headers={"Authorization": f"Bearer {job}", "Content-Type": "image/png"}).status_code == 200
     (call,) = app.get("/admin/jobs/j/usage", headers=adm).json()["calls"]
     assert (call["unit"], call["input"], call["output"]) == ("tokens", 7, 3) and call["duration_ms"] >= 0
+
+
+OVERFLOW = "<title>500 Server Error</title> ... Please try again in 30 seconds."
+
+
+class HttpResponseError(RuntimeError):  # as in mineru-vl-utils 2.1: a status, the body only in the message, no headers
+    def __init__(self, status_code, body):
+        self.status_code = status_code
+        super().__init__(f"Unexpected status code: [{status_code}], response body: {body}")
+
+
+@pytest.mark.parametrize("engine", ["openai-vlm", "docling-serve", "mineru"])
+def test_upstream_busy_is_a_503_without_a_usage_row(monkeypatch, engine):
+    status = [0, ""]
+
+    class Client:
+        client = SimpleNamespace(get_response_data=None)
+
+        def layout_detect(self, im):
+            raise HttpResponseError(*status)
+
+    monkeypatch.setattr(sidecar, "make_mineru_client", lambda p, h: Client())
+    prof = {"m": {"token": "t", "engine": engine, "base_url": "http://m/v1", "model": "mu"}}
+    c = TestClient(sidecar.make_app(prof, transport=httpx.MockTransport(lambda r: httpx.Response(status[0], text=status[1])), admin_token="adm"))
+    adm = {"Authorization": "Bearer adm"}
+    for n, (code, text, want) in enumerate(((429, "", 503), (503, "", 503), (500, OVERFLOW, 503), (500, "boom", 502))):
+        status[:] = code, text
+        tok = c.post("/admin/jobs", json={"job": f"j{n}", "profile": "m"}, headers=adm).json()["token"]
+        r = c.post("/process", content=png(), headers=hdr(tok))
+        assert r.status_code == want, (code, text)
+        assert r.headers.get("retry-after") == ("30" if text == OVERFLOW else None)
+        assert len(c.get(f"/admin/jobs/j{n}/usage", headers=adm).json()["calls"]) == (want == 502)

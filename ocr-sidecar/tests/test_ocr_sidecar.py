@@ -211,3 +211,18 @@ def test_verbatim_empty_prompt_max_tokens_and_truncation():
     finish[0] = "stop"
     r = c.post("/process", content=PNG, headers={**h, "Authorization": "Bearer u"})
     assert seen[1]["messages"][0]["content"][0]["text"] == "OCR:" and "max_tokens" not in seen[1] and "x-truncated" not in r.headers
+
+
+# reconstructed from LiteLLM's log of the overflow (docs/implemented-plans/upstream-overflow-retry.md), not a captured response
+OVERFLOW = {"error": {"message": "litellm.InternalServerError: InternalServerError: OpenAIException - <html><head><title>500 Server Error</title></head><body><h1>Error: Server Error</h1>"
+                                 "<h2>The server encountered an error and could not complete your request.<p>Please try again in 30 seconds.</h2></body></html>", "code": "500"}}
+
+
+def test_the_overflow_500_is_busy():
+    for ra, want in ((None, "30"), ("7", "7")):
+        app = sidecar.make_app(PROFILES, transport=httpx.MockTransport(lambda r: httpx.Response(500, headers={"Retry-After": ra} if ra else {}, json=OVERFLOW)), admin_token="adm")
+        c = TestClient(app)
+        tok, adm = _job_token(c, "lan")
+        r = c.post("/process", content=PNG, headers={"Content-Type": "image/png", "Authorization": f"Bearer {tok}"})
+        assert r.status_code == 503 and r.json() == {"error": "upstream busy"} and r.headers["retry-after"] == want
+        assert c.get("/admin/jobs/j1/usage", headers=adm).json()["calls"] == []
