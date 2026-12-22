@@ -9,4 +9,4 @@ Implementation order: `processor-handoff` (done: [implemented](../implemented-pl
 `figure-extraction` is done: [implemented](../implemented-plans/figure-extraction.md). `thin-sidecars` is done: [implemented](../implemented-plans/thin-sidecars.md). The `oauth2-upstream-auth` plan is done: [implemented](../implemented-plans/oauth2-upstream-auth.md). `page-images` is done: [implemented](../implemented-plans/page-images.md).
 
 - [media-markdown](media-markdown.md) — combined time-interleaved `parsed/<path>.md` for images, video and audio from ASR, captions and frame OCR
-- [client-filesystem-reuse](client-filesystem-reuse.md) — `Client` reuses its filesystem between reads instead of building one per status poll
+- [client-filesystem-reuse](client-filesystem-reuse.md) — `Client` reuses its filesystem between reads instead of building one per status poll; the sidecars cache the Google ID token
