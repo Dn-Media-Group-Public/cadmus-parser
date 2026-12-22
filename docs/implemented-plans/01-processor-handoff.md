@@ -1,6 +1,6 @@
 # Plan: Processor handoff (worker support for multi-step processors)
 
-> **Status: draft, decided in discussion; open items are under "Open questions".** Written for the article-graph consumer; general to cadmus.
+> **Status: draft, decided in discussion; open items are under "Open questions".**
 
 ## Problem / Goal
 

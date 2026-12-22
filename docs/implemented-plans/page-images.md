@@ -85,7 +85,7 @@ New in `options["page-ocr"]`: `text_cover` (0.01), `min_object_cover` (0.9), `mi
 ### Alternatives and known limits
 
 - **Dedup of layer text against our OCR** (fuzzy line matching) would remove the duplicated content on OCR'd scans; rejected for now as expensive and bug-prone. Upgrade path if the duplication hurts search or LLM reading.
-- **Skipping the added OCR when the layer already has >= `min_text_chars`** was rejected: the text layers of the target dataset are untrusted OCR overlays.
+- **Skipping the added OCR when the layer already has >= `min_text_chars`** was rejected: text layers can be untrusted OCR overlays.
 - A tiled scan **with** a text layer yields one caption per tile (rule 3 extracts them individually) when no tile reaches 0.9 and the union rule sends the page through rule 2: it is then one full-page figure from the render, and its tiles are not extracted separately. (Implementation to make this explicit and test it.)
 
 ## Implementation order

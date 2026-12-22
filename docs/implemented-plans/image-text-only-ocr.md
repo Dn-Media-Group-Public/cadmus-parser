@@ -1,14 +1,13 @@
 # Plan: Images only get `parsed/*.md` when OCR finds text
 
 > **Status: implemented.** Open questions resolved as suggested (skip markitdown for images; no LLM description; the `ocr <how>` note is the only marker).
-> Written for the article-graph consumer ([Plan: Document body text](../../../../docs/plans/document-body.md), which assumes this is done).
 
 ## Problem / Goal
 
 For an image, the `documents` processor (`server/cadmus_parser_server/parse.py`, `Documents.process`) first runs markitdown, whose output for an image is
 only the file's EXIF metadata (`ImageSize: 1920x1440`, ...), then `ocr.maybe_ocr` (`ocr.py:92`) does `return out if out.strip() else text`: when OCR
 finds nothing, the metadata text is written as `parsed/<path>.md`. Consumers read `parsed/*.md` as "the text in the image" and show metadata as text
-(article-graph: a photo with no text gets `*Text:* ImageSize: 1920x1440`). The same metadata is already in `metadata/` (the `metadata` processor).
+(a photo with no text gets `*Text:* ImageSize: 1920x1440`). The same metadata is already in `metadata/` (the `metadata` processor).
 
 Goal: for an image, `parsed/<path>.md` (and `terse/`) exists **only if OCR produced text**.
 

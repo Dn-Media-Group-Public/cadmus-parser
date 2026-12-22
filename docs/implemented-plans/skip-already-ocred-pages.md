@@ -5,7 +5,7 @@
 ## Problem / Goal
 
 A PDF page is a scan when its image objects cover `min_object_cover` (0.9) of it, and every scan is OCRed, also when it already carries an OCR text layer
-([figure extraction](../implemented-plans/figure-extraction.md)). On a 255-page, previously OCRed file in an article-graph sample, all 255 pages went to the OCR model,
+([figure extraction](../implemented-plans/figure-extraction.md)). On a 255-page, previously OCRed file, all 255 pages went to the OCR model,
 although 187 already had a hidden text layer. It was by far the slowest file (about 37 minutes, most of it in OCR calls that timed out).
 
 Goal: do not OCR such pages again unless the `ocr` profile asks for it.

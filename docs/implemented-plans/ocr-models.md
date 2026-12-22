@@ -103,7 +103,7 @@ The guide: most of its evaluated pages are photos with no document text, and the
 **It did not make the run faster**: 84 s/page vs 55 (one Granite page looped for 172 s). **Nothing in the guide fabricates a page-sized box**, so the parser does not either.
 
 - **Read:** for each page image, one call to the `route` OCR profile (PaddleOCR-VL-1.8, prompt `"OCR:"`, the image at native size, no downscale, capped at a few hundred tokens).
-- **Count:** words matching `[A-Za-z]{3,}` after stripping markup. `words >= 20` (`options["page-ocr"]["router_min_words"]`) -> **text route**, else **image route**. The guide's value is 8, but it counted after removing its test dataset's Bates numbers (`EFTA\d+`), a peculiarity of that dataset.
+- **Count:** words matching `[A-Za-z]{3,}` after stripping markup. `words >= 20` (`options["page-ocr"]["router_min_words"]`) -> **text route**, else **image route**. The guide's value is 8, but it counted after removing stamp numbers.
   This plan strips nothing (no special-casing of any stamp format). Real pages can carry small stamps, headers or footers (Bates numbers, `CONFIDENTIAL`, page labels, dates) that each add a few words, so the cutoff is the guide's 8 plus headroom for them. The default is deliberately conservative (20): a wrong "image" silently loses a page's text, while a wrong "text" only costs GPU time, which the guide found the router did not save anyway. Step 7 may lower it from our own pages.
 - **Text route:** LightOn text + MinerU boxes in parallel (flow below).
 - **Image route:** the page text is empty (a note says so) and the boxes come from the job's image-route layout chain, `granite` (boxes only, no LightOn, no MinerU); `picture` boxes only.

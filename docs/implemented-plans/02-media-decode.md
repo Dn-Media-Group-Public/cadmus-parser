@@ -1,6 +1,6 @@
 # Plan: Media decode
 
-> **Status: implemented.** Depends on [processor-handoff](01-processor-handoff.md). Written for the article-graph consumer; general to cadmus. Open items are under "Open questions".
+> **Status: implemented.** Depends on [processor-handoff](01-processor-handoff.md). Open items are under "Open questions".
 
 ## Problem / Goal
 

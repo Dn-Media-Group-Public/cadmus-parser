@@ -2,7 +2,7 @@
 
 > **Status: implemented.** The open questions were resolved with the suggested defaults: `client_secret_env` supported (wins over `client_secret`); `token_auth: post|basic`; client credentials only; TLS unchanged.
 > Deviation: the token request reuses the model call's `httpx` client; `upstream_auth.post(c, profile, url, **kw)` does header + one 401/403 retry. `egress_rules.endpoints` also pins `token_url`.
-> Independent of the other plans; the first consumer is article-graph (`docs/plans/remove-llm-token-proxy.md` there).
+> Independent of the other plans.
 
 ## Problem / Goal
 

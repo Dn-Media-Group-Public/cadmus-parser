@@ -25,7 +25,7 @@ Goal: a `frame-ocr` processor that runs the existing OCR engine over a video's f
 
 ## Open questions
 
-1. How a consumer places this text in a document body is the consumer's decision (for article-graph, see its parsing plan); this plan only produces the data.
+1. How a consumer places this text in a document body is the consumer's decision; this plan only produces the data.
 2. Whether images embedded in documents (already OCRed by `documents`) and still frames of video share code beyond the engine; proposed: the engine only.
 
 ## Implementation order
