@@ -2,6 +2,7 @@ import asyncio
 import base64
 import os
 import sys
+import types
 import urllib.parse
 
 import httpx
@@ -48,6 +49,7 @@ def run(fake, fn):
 @pytest.fixture(autouse=True)
 def clean():
     ua._cache.clear()
+    ua._google.clear()
     ua._locks.clear()
 
 
@@ -113,3 +115,68 @@ def test_validate():
     for bad in ({"auth": "oauth2"}, profile(client_secret=None), profile(client_secret_env="UNSET_X_Y"), profile(token_auth="x")):
         with pytest.raises(ValueError):
             ua.validate({"p": bad})
+
+
+class GoogleFake(Fake):
+    """google-auth faked: every refresh is a grant at the same fake IdP the model checks."""
+    def __init__(self, monkeypatch, fail=0):
+        super().__init__()
+        self.creds, self.fail = [], fail
+        fake = self
+
+        class Cred:
+            valid, token = False, None
+
+            def refresh(self, _request):
+                if fake.fail:
+                    fake.fail -= 1
+                    raise RuntimeError("no token")
+                fake.tokens += 1
+                self.valid, self.token = True, f"t{fake.tokens}"
+                fake.valid = self.token
+
+        def build(audience, request=None):
+            fake.creds.append(Cred())
+            return fake.creds[-1]
+        id_token = types.SimpleNamespace(fetch_id_token_credentials=build)
+        requests = types.SimpleNamespace(Request=object)
+        modules = {"google": {"auth": None, "oauth2": None}, "google.auth": {"transport": None}, "google.auth.transport": {"requests": requests},
+                   "google.auth.transport.requests": vars(requests), "google.oauth2": {"id_token": id_token}, "google.oauth2.id_token": vars(id_token)}
+        made = {name: types.ModuleType(name) for name in modules}
+        for name, attrs in modules.items():
+            for k, v in attrs.items():
+                setattr(made[name], k, made.get(f"{name}.{k}", v))
+            monkeypatch.setitem(sys.modules, name, made[name])
+
+
+GOOGLE = {"auth": "google", "audience": "https://m.example"}
+
+
+def test_google_token_is_cached_and_refreshed_when_invalid(monkeypatch):
+    f = GoogleFake(monkeypatch)
+
+    async def go(c):
+        rs = await asyncio.gather(*[ua.post(c, GOOGLE, "https://m.example/x") for _ in range(5)])
+        assert all(r.status_code == 200 for r in rs) and f.tokens == 1
+        f.creds[0].valid = False  # expired
+        assert (await ua.post(c, GOOGLE, "https://m.example/x")).status_code == 200
+    run(f, go)
+    assert f.tokens == 2 and len(f.creds) == 1
+
+
+def test_google_401_fetches_anew_and_retries_once(monkeypatch):
+    f = GoogleFake(monkeypatch)
+
+    async def go(c):
+        await ua.post(c, GOOGLE, "https://m.example/x")
+        f.revoked.add("t1")
+        return await ua.post(c, GOOGLE, "https://m.example/x")
+    assert run(f, go).status_code == 200 and f.tokens == 2 and len(f.creds) == 2
+
+
+def test_google_failure_is_not_cached(monkeypatch):
+    f = GoogleFake(monkeypatch, fail=1)
+    with pytest.raises(RuntimeError):
+        run(f, lambda c: ua.headers(GOOGLE, c))
+    assert not ua._google
+    assert run(f, lambda c: ua.headers(GOOGLE, c)) == {"Authorization": "Bearer t1"}

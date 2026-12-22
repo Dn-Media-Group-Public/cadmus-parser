@@ -63,8 +63,8 @@ See also: [Plan: Thin sidecars](implemented-plans/thin-sidecars.md), [Plan: Upst
 
 ## Upstream auth
 
-A sidecar that calls a model endpoint authenticates with its profile's `auth`: `none`, `bearer`, `google` or `oauth2` (client credentials, token cached and refreshed by the sidecar);
-one implementation, `common/upstream_auth.py`. Fields: [reference](reference.md). See also: [Plan: OAuth2 upstream auth](implemented-plans/oauth2-upstream-auth.md)
+A sidecar that calls a model endpoint authenticates with its profile's `auth`: `none`, `bearer`, `google` (ID token) or `oauth2` (client credentials); `google` and `oauth2` tokens are cached and refreshed by the sidecar;
+one implementation, `common/upstream_auth.py`. Fields: [reference](reference.md). See also: [Plan: OAuth2 upstream auth](implemented-plans/oauth2-upstream-auth.md), [Plan: Reuse the client's filesystem and the sidecars' Google ID token](implemented-plans/client-filesystem-reuse.md)
 
 ## Egress
 

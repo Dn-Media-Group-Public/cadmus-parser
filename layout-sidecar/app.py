@@ -292,6 +292,8 @@ async def run_mineru(c: httpx.AsyncClient, p: dict, body: bytes, ctype: str, siz
     try:
         blocks = await asyncio.to_thread(detect)
     except Exception as e:  # noqa: BLE001  the client's own errors (HTTP, parsing) are a bad upstream: the parser notes it
+        if getattr(e, "status_code", None) in (401, 403):  # this call bypasses upstream_auth.post: drop the token here, the next call fetches anew
+            upstream_auth.drop(p)
         raise BadUpstream(f"mineru: {type(e).__name__}") from e
     return {"engine": "mineru", "model": p["model"], "width": size[0], "height": size[1], "boxes": mineru_boxes(blocks, size)}, usage
 

@@ -2,6 +2,7 @@
 credential the client already has (the heartbeat rule: the wrapper rewrites `running` every 10 s, one older than 30 s means the wrapper is lost)."""
 
 import json
+import threading
 import time
 from collections.abc import Mapping
 from typing import NamedTuple
@@ -10,6 +11,7 @@ import fsspec
 import httpx
 
 STALE = 30  # seconds: a `running` status.json not rewritten for this long is a lost wrapper
+MAX_FILESYSTEMS = 64  # ponytail: more jobs than this polling on one Client evict each other; raise it then
 
 
 class ParseError(Exception):
@@ -48,6 +50,8 @@ class Client:
 
     def __init__(self, url: str, token: str, store_options: dict | None = None, timeout: float = 30):
         self.url, self.token, self.store_options, self.timeout = url.rstrip("/"), token, store_options or {}, timeout
+        self._filesystems: dict = {}  # base url -> (options, fs, path)
+        self._lock = threading.Lock()
 
     @property
     def _head(self) -> dict:
@@ -89,10 +93,23 @@ class Client:
                 options[target] = wire(o)
         return httpx.post(f"http://{owner}/jobs/renew", json={"id": job_id, "options": options}, headers=self._head, timeout=self.timeout).status_code
 
+    def _fs(self, base_url: str, options: dict) -> tuple:
+        """The filesystem and path of `base_url`, built anew only when the options differ: building one costs ~100 ms of CPU for S3."""
+        with self._lock:
+            hit = self._filesystems.get(base_url)
+            if not hit or hit[0] != options:
+                # fsspec's own instance cache never evicts, so it is skipped
+                fs, path = fsspec.core.url_to_fs(base_url, use_listings_cache=False, **{**options, "skip_instance_cache": True})
+                self._filesystems.pop(base_url, None)
+                while len(self._filesystems) >= MAX_FILESYSTEMS:
+                    del self._filesystems[next(iter(self._filesystems))]
+                hit = self._filesystems[base_url] = (options, fs, path)
+            return hit[1], hit[2]
+
     def read(self, base_url: str, name: str, options=None) -> bytes:
         """`options` may be a callable returning the current options (a renewed credential replaces the one the job was posted with)."""
         options = options() if callable(options) else options
-        fs, base = fsspec.core.url_to_fs(base_url, use_listings_cache=False, **{**self.store_options, **(options or {}), "skip_instance_cache": True})
+        fs, base = self._fs(base_url, {**self.store_options, **(options or {})})
         return fs.cat_file(f"{base.rstrip('/')}/{name}")
 
     def status(self, output_url: str, options=None) -> dict:

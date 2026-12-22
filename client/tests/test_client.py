@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 
+import fsspec
 import httpx
 import pytest
 
@@ -15,6 +16,7 @@ pytest.importorskip("cadmus_parser_server")
 import uvicorn
 
 from cadmus_parser import Client, ParseError, RenewLoop, renew_loop
+from cadmus_parser import client as client_module
 from cadmus_parser_server import wrapper
 
 TOKEN = "t0k"
@@ -254,3 +256,25 @@ def test_one_shared_thread_serves_every_job_and_ends_with_the_last(svc, monkeypa
     while any(t.name == "cadmus-renew" and t.ident not in before for t in threading.enumerate()) and time.time() < deadline:
         time.sleep(0.05)
     assert not [t for t in threading.enumerate() if t.name == "cadmus-renew" and t.ident not in before]  # the last job stopped: the thread is gone
+
+
+def test_the_filesystem_is_reused_until_the_options_change_and_the_cache_is_bounded(monkeypatch):
+    built = []
+
+    class FS:
+        def cat_file(self, path):
+            return path.encode()
+
+    def url_to_fs(url, **kw):
+        built.append(kw)
+        return FS(), url.split("://")[1]
+    monkeypatch.setattr(fsspec.core, "url_to_fs", url_to_fs)
+    monkeypatch.setattr(client_module, "MAX_FILESYSTEMS", 2)
+    c = Client("http://parser", TOKEN, store_options={"endpoint_url": "e"})
+    assert c.read("s3://a", "x", {"key": "1"}) == c.read("s3://a", "x", lambda: {"key": "1"}) == b"a/x"
+    assert len(built) == 1 and built[0]["key"] == "1" and built[0]["endpoint_url"] == "e" and built[0]["skip_instance_cache"]
+    c.read("s3://a", "x", {"key": "2"})  # a renewed credential
+    assert len(built) == 2 and built[1]["key"] == "2"
+    c.read("s3://b", "x")
+    c.read("s3://c", "x")  # drops a, the oldest
+    assert list(c._filesystems) == ["s3://b", "s3://c"] and len(built) == 4

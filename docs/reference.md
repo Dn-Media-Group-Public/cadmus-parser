@@ -260,8 +260,8 @@ The caption may use Markdown emphasis; the default prompt forbids raw HTML.
 client-credentials grant: `token_url`, `client_id`, `client_secret` (or `client_secret_env`: the name of an environment variable holding it, which wins), `scope?`, `audience?`
 (sent as the `audience` form field), `token_auth?` (`post` default: credentials in the body; `basic`: HTTP Basic). The sidecar caches the token in memory per
 (`token_url`, `client_id`, `scope`, `audience`), refreshes it when fewer than max(30 s, 10 %) of its lifetime remain (no `expires_in`: 60 s), and on a 401/403 from the model drops
-it and retries once. A failing token endpoint answers `502 {"error": "oauth2 token: <status>"}` and writes no usage row. Missing `token_url`/`client_id`/secret fails the sidecar at start.
-The pinned egress of the sidecar also allows the `token_url` host. See also: [Plan: OAuth2 upstream auth](implemented-plans/oauth2-upstream-auth.md)
+it and retries once. `google` tokens are cached per `audience`, refreshed when google-auth no longer holds them valid, and a 401/403 drops them as for `oauth2`. A failing token endpoint answers `502 {"error": "oauth2 token: <status>"}` and writes no usage row. Missing `token_url`/`client_id`/secret fails the sidecar at start.
+The pinned egress of the sidecar also allows the `token_url` host. See also: [Plan: OAuth2 upstream auth](implemented-plans/oauth2-upstream-auth.md), [Plan: Reuse the client's filesystem and the sidecars' Google ID token](implemented-plans/client-filesystem-reuse.md)
 
 The `caption-sidecar` profile table (`CADMUS_CAPTION_PROFILES`): `{name: {base_url, model, auth: none|bearer|google|oauth2, api_key?, audience?, prompt?, max_output_tokens? (default 2048)}}`
 (OpenAI-compatible chat completions, frames as `image_url` data URIs). `POST /process`: an image body (`image/*`), or `multipart/mixed` of up to 20 `image/*` parts with `X-Frame-Times`

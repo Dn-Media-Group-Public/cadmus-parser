@@ -217,3 +217,19 @@ def test_upstream_busy_is_a_503_without_a_usage_row(monkeypatch, engine):
         assert r.status_code == want, (code, text)
         assert r.headers.get("retry-after") == ("30" if text == OVERFLOW else None)
         assert len(c.get(f"/admin/jobs/j{n}/usage", headers=adm).json()["calls"]) == (want == 502)
+
+
+def test_a_mineru_401_drops_the_cached_token(monkeypatch):
+    dropped = []
+
+    class Client:
+        client = SimpleNamespace(get_response_data=None)
+
+        def layout_detect(self, im):
+            raise HttpResponseError(401, "")
+
+    monkeypatch.setattr(sidecar, "make_mineru_client", lambda p, h: Client())
+    monkeypatch.setattr(sidecar.upstream_auth, "drop", dropped.append)
+    prof = {"m": {"token": "t", "engine": "mineru", "base_url": "http://m/v1", "model": "mu"}}
+    assert TestClient(sidecar.make_app(prof)).post("/process", content=png(), headers=hdr("t")).status_code == 502
+    assert dropped == [prof["m"]]
