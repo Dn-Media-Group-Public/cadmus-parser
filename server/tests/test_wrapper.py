@@ -1,9 +1,11 @@
 """The wrapper over `file://` stores (tests/harness.py), with stand-in scripts for the parser in the hostile-parser cases and the real worker for
 the end-to-end ones. Not root here: slots run as the test's own uid (the root-only cases are skipped unless CADMUS_PARSE_CAPS_TEST is set)."""
 
+import http.server
 import json
 import os
 import shutil
+import threading
 import time
 import zipfile
 import io
@@ -586,3 +588,29 @@ def test_role_features_ocr_route_frames_and_layout_image_chain(service, monkeypa
     assert env["CADMUS_OCR_ROUTE_URL"] == "http://route" and env["CADMUS_OCR_FRAMES_URL"] == "http://frames" and "CADMUS_OCR_URL" not in env
     assert json.loads(env["CADMUS_LAYOUT_IMAGE_CHAIN"]) == [{"name": "granite", "url": "http://img", "token": "job-granite"}]
     assert json.loads(env["CADMUS_LAYOUT_CHAIN"])[0]["name"] == "mineru"
+
+
+def test_sidecar_calls_ignore_the_proxy(monkeypatch):
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["content-length"]))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"token": "job-tok"}')
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.handle_request, daemon=True).start()
+    for v in ("HTTP_PROXY", "http_proxy"):
+        monkeypatch.setenv(v, "http://127.0.0.1:1")  # nothing listens there
+    for v in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(v, raising=False)
+    p = {"url": f"http://127.0.0.1:{srv.server_port}", "admin_token": "adm"}
+    assert wrapper.sidecar_call(p, "POST", "/admin/jobs", {"job": "j"}) == {"token": "job-tok"}
+    srv.server_close()
+
+
+def test_warnings_are_written_to_status(service):
+    s = service(parser_cmd=hostile("os.write(1, json.dumps({'in': ['a.md'], 'warning': {'code': 'ocr_page_cap', 'pages_skipped': 3}}).encode() + b'\\n')"))
+    j = s.job({"a.md": b"# a"})
+    j.post()
+    assert j.wait()["warnings"] == [{"code": "ocr_page_cap", "file": ["a.md"], "pages_skipped": 3}]

@@ -1,5 +1,6 @@
 import io
 import json
+from types import SimpleNamespace
 import os
 import sys
 
@@ -129,6 +130,8 @@ def test_mineru_blocks_become_pixel_boxes_and_the_client_is_pointed_at_the_serve
     seen = {}
 
     class Client:
+        client = SimpleNamespace(get_response_data=lambda r: r)
+
         def layout_detect(self, im):
             seen["size"] = im.size
             return [{"type": "image", "bbox": [0.1, 0.2, 0.6, 0.8]}, {"type": "Chart", "bbox": [0, 0, 1.2, 0.5]}, {"type": "text", "bbox": [0, 0.5, 1, 0.9]},
@@ -146,6 +149,8 @@ def test_mineru_blocks_become_pixel_boxes_and_the_client_is_pointed_at_the_serve
 
 def test_mineru_client_failure_is_a_502(monkeypatch):
     class Client:
+        client = SimpleNamespace(get_response_data=lambda r: r)
+
         def layout_detect(self, im):
             raise RuntimeError("down")
     monkeypatch.setattr(sidecar, "make_mineru_client", lambda p, h: Client())
@@ -162,3 +167,20 @@ def test_granite_doctags_request_keeps_special_tokens_and_caps_tokens():
     prof = {"g": {"token": "t", "engine": "openai-vlm", "format": "doctags", "base_url": "http://v", "model": "m", "max_tokens": 900}}
     TestClient(sidecar.make_app(prof, transport=httpx.MockTransport(up))).post("/process", content=png(), headers=hdr())
     assert seen[0]["skip_special_tokens"] is False and seen[0]["max_tokens"] == 900
+
+
+def test_mineru_usage_is_recorded_in_tokens_with_a_duration(monkeypatch):
+    class Client:
+        def __init__(self):
+            self.client = SimpleNamespace(get_response_data=lambda r: r)
+
+        def layout_detect(self, im):
+            self.client.get_response_data({"usage": {"prompt_tokens": 7, "completion_tokens": 3}})
+            return []
+    monkeypatch.setattr(sidecar, "make_mineru_client", lambda p, h: Client())
+    app = TestClient(sidecar.make_app({"m": {"token": "t", "engine": "mineru", "base_url": "http://m/v1", "model": "mu"}}, admin_token="adm"))
+    adm = {"Authorization": "Bearer adm"}
+    job = app.post("/admin/jobs", json={"job": "j", "profile": "m"}, headers=adm).json()["token"]
+    assert app.post("/process", content=png(), headers={"Authorization": f"Bearer {job}", "Content-Type": "image/png"}).status_code == 200
+    (call,) = app.get("/admin/jobs/j/usage", headers=adm).json()["calls"]
+    assert (call["unit"], call["input"], call["output"]) == ("tokens", 7, 3) and call["duration_ms"] >= 0

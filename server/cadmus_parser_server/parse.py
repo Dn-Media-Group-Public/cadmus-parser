@@ -199,7 +199,7 @@ class Documents:
                 text = extract.file_to_markdown(raw, path)
             except Exception as e:  # noqa: BLE001
                 sink.note(f"{path} not parsed ({type(e).__name__}: {e})")
-        if ctype in ocr.IMAGE_TYPES:
+        if ctype in ocr.IMAGE_TYPES and not page_ocr.capped(file, ctx):
             text = page_ocr.plain_image_text(raw, path, ctx, sink)
         elif ctype == "application/pdf" or path.lower().endswith(".pdf"):
             try:

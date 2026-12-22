@@ -96,6 +96,7 @@ def test_job_token_attributes_usage_and_a_forged_id_does_nothing():
     c.post("/process", content=PNG, headers={**h, "Authorization": "Bearer tl", "X-Job": "j1"})  # profile token + forged id: not recorded
     r = c.get("/admin/jobs/j1/usage", headers=adm).json()
     assert r["truncated"] and len(r["calls"]) == 2
+    assert r["calls"][0].pop("duration_ms") >= 0
     assert r["calls"][0] | {"t": 0} == {"feature": "ocr", "profile": "lan", "model": "m2", "unit": "tokens", "outcome": "ok", "input": 5, "output": 2, "t": 0}
     assert c.get("/admin/jobs/j1/usage", headers=adm).status_code == 404  # read once
     assert c.post("/process", content=PNG, headers={**h, "Authorization": f"Bearer {jt}"}).status_code == 401  # the job token died with it

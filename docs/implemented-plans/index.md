@@ -16,3 +16,4 @@
 - [env-only-config](env-only-config.md) — one `CADMUS_*` env var set for the overlay CLI (no arguments) and runtime; sidecars from `CADMUS_<F>_PROFILES`, derived tokens, generated parser tables, `config.env.example` (breaking rename, see [CHANGES](../CHANGES.md))
 - [thin-sidecars](thin-sidecars.md) — no concurrency cap in the ocr/asr/caption sidecars, streamed bodies, upstream busy forwarded as 503, the parser waits (jittered, optional `CADMUS_PARSER_MAX_RETRY_TIME`/`_MAX_RETRIES` fail the job `rate limited`), `index.json` `failed`
 - [ocr-models](ocr-models.md) — Tesseract replaced by remote MinerU boxes + LightOnOCR text; router (PaddleOCR-VL, Granite), orientation worker, redaction guard, optional vLLM serving containers; spike results on an L4
+- [bulk-parsing-fixes](bulk-parsing-fixes.md) — pages past the OCR cap kept (with a `warnings` entry), sidecar calls bypass the proxy, MinerU usage in tokens, `duration_ms`

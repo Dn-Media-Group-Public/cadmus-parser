@@ -42,13 +42,9 @@ client hides them, read the responses through its HTTP client, or else keep
 Each usage record gets `duration_ms`, measured around the upstream call in every
 sidecar. An added key, so existing readers are unaffected.
 
-## Open questions
+## Decisions
 
-- Default for `CADMUS_OCR_MAX_PAGES`: keep 50, or raise it now that the excess
-  is no longer lost? A higher cap must fit the job deadline (all OCRed pages at
-  the slowest expected page rate) and the per-job file and tree size limits,
-  since every page is rendered to disk before OCR starts. A job killed by a
-  limit loses more than a capped one.
+- Default for `CADMUS_OCR_MAX_PAGES`: stays 50.
 
 ## Implementation order
 

@@ -54,11 +54,14 @@ PARSER_ENV = ("CADMUS_MAX_PARSE_BYTES", "CADMUS_MAX_PARSE_BYTES_FILES", "CADMUS_
               "CADMUS_LAYOUT_TIMEOUT", "CADMUS_LAYOUT_BUSY_WAIT", "CADMUS_OCR_MIN_CHARS", "CADMUS_OCR_DPI", "CADMUS_OCR_MAX_PAGES", "CADMUS_OCR_MAX_SIDE", "CADMUS_ASR_TIMEOUT", "CADMUS_ASR_BUSY_WAIT", "CADMUS_CAPTION_TIMEOUT", "CADMUS_CAPTION_BUSY_WAIT", "CADMUS_OCR_BUSY_WAIT", "CADMUS_PARSER_MAX_RETRY_TIME", "CADMUS_PARSER_MAX_RETRIES")
 
 
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # sidecars are internal: never through HTTP_PROXY
+
+
 def sidecar_call(p: dict, method: str, path: str, body: dict | None = None) -> dict:
     """One admin call to a sidecar (docs/sidecar-protocol.md, "Usage reporting"), authenticated by the profile's `admin_token`."""
     req = urllib.request.Request(p["url"].rstrip("/") + path, method=method, data=json.dumps(body).encode() if body is not None else None,
                                  headers={"Authorization": f"Bearer {p['admin_token']}", "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=10) as r:  # noqa: S310  the operator's own sidecar URL
+    with _DIRECT.open(req, timeout=10) as r:  # noqa: S310  the operator's own sidecar URL
         return json.loads(r.read())
 
 
@@ -331,6 +334,7 @@ class Job:
         self.output = Side(w, body["output"]["url"], body["output"].get("options") or {})
         self.key = body["output"]["url"].rstrip("/")  # the job's identity
         self.timed_out, self.total, self.notes, self.paths, self.worker_error, self.limited = False, 0, [], set(), None, None
+        self.warnings: list = []
         self.reg_errors: list = []
         self.tokens: dict = {}  # feature -> job token, for sidecars that report usage
 
@@ -340,12 +344,12 @@ class Job:
         with fs.open(f"{base.rstrip('/')}/{name}", "wb") as f:
             f.write(json.dumps(obj).encode())
 
-    def status(self, status: str, error: str | None = None, tb: str | None = None, usage: dict | None = None) -> None:
+    def status(self, status: str, error: str | None = None, tb: str | None = None, usage: dict | None = None, warnings: list | None = None) -> None:
         s = {"status": status, "owner_replica": self.w.cfg.replica, "updated": time.time(), **({"error": error} if error else {}),
              **({"traceback": tb} if error and tb and self.w.cfg.tracebacks else {})}
         self.w.remember(self.key, s)
         with contextlib.suppress(Exception):  # a heartbeat that cannot be written must not kill the parse
-            self.write_json("status.json", {**s, "usage": usage} if usage else s)  # usage is not remembered: it can be big
+            self.write_json("status.json", {**s, **({"usage": usage} if usage else {}), **({"warnings": warnings} if warnings else {})})  # neither is remembered: they can be big
 
     # -- usage reporting: the parser gets a job token, the sidecar records against it, the wrapper reads the record --
     def uses(self) -> list:
@@ -517,6 +521,13 @@ class Job:
             return self.index.fail(rec["in"], f["kind"], f.get("reason") or "")
         if "note" in rec and "in" not in rec:  # a remark of the wrapper-level index.json
             return self.note(None, rec["note"])
+        if "warning" in rec:
+            x = rec["warning"]
+            if not isinstance(x, dict) or x.get("code") != "ocr_page_cap" or type(x.get("pages_skipped")) is not int:
+                raise ProtocolError("bad warning record")
+            if self.index.entry(rec.get("in")) is not None and len(self.warnings) < self.w.cfg.max_notes:
+                self.warnings.append({"code": x["code"], "file": rec["in"], "pages_skipped": x["pages_skipped"]})
+            return
         if "info" in rec or "note" in rec:
             entry = self.index.entry(rec.get("in"))
             if "note" in rec:
@@ -548,7 +559,7 @@ class Job:
             self.index.fail_unfinished(error, self.limited)
         index = {"files": self.index.files, "failed": self.index.failed, **({"notes": "\n".join(self.index.notes)} if self.index.notes else {})}
         self.write_json("index.json", index)
-        self.status("failed" if error else "done", error, tb, self.collect())
+        self.status("failed" if error else "done", error, tb, self.collect(), self.warnings)
 
     def run(self) -> None:
         w, error, tb, proc = self.w, None, None, None

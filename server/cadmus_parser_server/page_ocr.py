@@ -51,6 +51,11 @@ class PageOcr:
             json.dump(res, f)
 
 
+def capped(file, ctx) -> bool:
+    """An image extracted from a scanned page past the OCR page cap: OCRing it would undo the cap."""
+    return is_figure(file) and os.path.isdir(os.path.join(ctx.work, "ocr-capped", os.path.dirname(file.rel)))
+
+
 # ---- the parent's side --------------------------------------------------------------------------------------------
 
 def run_pages(ctx, sink, file, pages: list, layout_ok: bool) -> list:
@@ -193,14 +198,13 @@ def pdf_markdown(raw: bytes, path: str, text: str, sink, ctx, file) -> str:
             dominant.add(n)
     layer = {n: len(t.strip()) >= ocr.MIN_CHARS for n, t in enumerate(pages, 1)}
     # ponytail: with any OCRed page the document is rebuilt from pdfium's per-page text (markitdown's formatting is lost); fine for scans
-    scanned, last = [], len(pages)
-    for n in range(1, len(pages) + 1):
-        if not layer[n] or n in dominant:
-            if len(scanned) >= ocr.MAX_PAGES:
-                sink.note(f"{path}: ocr stopped at page {n - 1}")
-                last = n - 1
-                break
-            scanned.append(n)
+    wanted = [n for n in range(1, len(pages) + 1) if not layer[n] or n in dominant]
+    scanned, skipped = wanted[:ocr.MAX_PAGES], set(wanted[ocr.MAX_PAGES:])  # the cap limits what is OCRed, never what is output
+    if skipped:
+        sink.note(f"{path}: ocr page cap ({ocr.MAX_PAGES}): {len(skipped)} pages not OCRed")
+        sink.warn("ocr_page_cap", pages_skipped=len(skipped))
+        for n in skipped:
+            os.makedirs(os.path.join(ctx.work, "ocr-capped", f"{file.rel}.d", f"page-{n:04d}"), exist_ok=True)
     base, units = ctx.dir(), []
     for n in scanned:
         image = os.path.join(base, f"page-{n:04d}.png")
@@ -208,7 +212,7 @@ def pdf_markdown(raw: bytes, path: str, text: str, sink, ctx, file) -> str:
         units.append((n, image))
     got = dict(zip(scanned, run_pages(ctx, sink, file, units, want_layout(ctx, file)))) if units else {}
     seen, records, results, out = set(), {}, [], []
-    for n in range(1, last + 1):
+    for n in range(1, len(pages) + 1):
         res, pg = got.get(n), pdf[n - 1]
         size = (round(pg.get_width() * ocr.DPI / 72), round(pg.get_height() * ocr.DPI / 72))
         if n in got:
@@ -222,7 +226,7 @@ def pdf_markdown(raw: bytes, path: str, text: str, sink, ctx, file) -> str:
             out.append(f"\n\n<!-- page {n} -->\n{pages[n - 1]}")
         res = res or {"notes": [], "figures": [], "redactions": [], "tables": [], "profile": None, "engine": None, "max_figure_members": None, "size": list(size), "route": None, "words": None,
                       "ocr_failed": False, "layout_failed": False}
-        if n not in dominant:  # a scan's figures are the layout chain's boxes; any other page's are its image objects at native resolution
+        if n not in dominant or n in skipped:  # an OCRed scan's figures are the layout chain's boxes; any other page's are its image objects at native resolution
             figs, recs = _candidates(n, size, [("object", b, lambda ob=ob: _pixels(ob)) for b, ob in objs[n][:int(o["max_figures"])]], len(res["figures"]) + 1, o, seen, base, sink, path)
             res["figures"] = res["figures"] + figs
         else:
@@ -230,7 +234,7 @@ def pdf_markdown(raw: bytes, path: str, text: str, sink, ctx, file) -> str:
         if n in got or recs:
             records[n] = {"page": n, "coverage": round(cover[n], 4), "route": res["route"], "words": res["words"], "ocr_failed": res["ocr_failed"], "layout_failed": res["layout_failed"], "candidates": recs}
         results.append(res)
-    kept = emit_figures(ctx, sink, file, [(n, None) for n in range(1, last + 1)], results)
+    kept = emit_figures(ctx, sink, file, [(n, None) for n in range(1, len(pages) + 1)], results)
     for r in records.values():
         for c in r["candidates"]:
             if c["member"] and c["member"] not in kept:
@@ -244,6 +248,8 @@ def pdf_markdown(raw: bytes, path: str, text: str, sink, ctx, file) -> str:
 
 def image_markdown(file, ctx, sink) -> str:
     """The OCR text of an image file, as page 1 (media-markdown); its figures become members `page-0001/fig-1.png`."""
+    if capped(file, ctx):
+        return ""
     units = [(1, file.path)]
     (res,) = run_pages(ctx, sink, file, units, want_layout(ctx, file))
     if res is None:

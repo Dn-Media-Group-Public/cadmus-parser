@@ -8,7 +8,7 @@ CADMUS_LAYOUT_PROFILES: {name: {token, engine, escalate_below?, max_figure_membe
 - `yolo-onnx` (in this process, CPU): model_path, score_min?, input_size?, classes?, label_map?
 - `docling-serve`: base_url, auth, mode: layout|full, lang_map?, plus the upstream_auth fields
 - `openai-vlm`: base_url, model, auth, prompt?, format: json|doctags, max_tokens?, plus the upstream_auth fields (doctags: special tokens are kept, the boxes are special tokens)
-- `mineru`: base_url (the OpenAI-compatible server of MinerU2.5, ending in /v1), model, auth, plus the upstream_auth fields; the layout pass of `mineru-vl-utils` only, block text is discarded."""
+- `mineru`: base_url (the OpenAI-compatible server of MinerU2.5, ending in /v1), model, auth, plus the upstream_auth fields; the layout pass of `mineru-vl-utils` only, block text is discarded; usage is in tokens."""
 
 import asyncio
 import base64
@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sys
+import time
 
 import httpx
 from starlette.applications import Starlette
@@ -274,6 +275,16 @@ async def run_mineru(c: httpx.AsyncClient, p: dict, body: bytes, ctype: str, siz
 
     client = make_mineru_client(p, await upstream_auth.headers(p, c))  # per request: the headers are fixed in the client, a token may have expired since the last one
 
+    usage: dict = {}
+    vlm = client.client  # the library returns text only: take `usage` off the response on its way through
+    parse = vlm.get_response_data
+
+    def keep_usage(response):
+        data = parse(response)
+        usage.update(data.get("usage") or {})
+        return data
+    vlm.get_response_data = keep_usage
+
     def detect():
         with Image.open(io.BytesIO(body)) as im:
             return client.layout_detect(im.convert("RGB"))
@@ -281,7 +292,7 @@ async def run_mineru(c: httpx.AsyncClient, p: dict, body: bytes, ctype: str, siz
         blocks = await asyncio.to_thread(detect)
     except Exception as e:  # noqa: BLE001  the client's own errors (HTTP, parsing) are a bad upstream: the parser notes it
         raise BadUpstream(f"mineru: {type(e).__name__}") from e
-    return {"engine": "mineru", "model": p["model"], "width": size[0], "height": size[1], "boxes": mineru_boxes(blocks, size)}, {}
+    return {"engine": "mineru", "model": p["model"], "width": size[0], "height": size[1], "boxes": mineru_boxes(blocks, size)}, usage
 
 
 # ---- the app ------------------------------------------------------------------------------------------------------
@@ -305,6 +316,10 @@ def validate(profiles: dict) -> None:
         need = {"yolo-onnx": ("model_path",), "docling-serve": ("base_url",), "openai-vlm": ("base_url", "model"), "mineru": ("base_url", "model")}[p["engine"]]
         if missing := [k for k in need if not p.get(k)]:
             raise ValueError(f"profile {name}: {p['engine']} needs {', '.join(missing)}")
+
+
+def _ms(t0: float) -> int:
+    return round((time.monotonic() - t0) * 1000)
 
 
 def make_app(profiles: dict, max_body: int = 10 << 20, max_concurrent: int = 2, timeout: float = 120, transport=None, admin_token: str | None = None,
@@ -338,6 +353,7 @@ def make_app(profiles: dict, max_body: int = 10 << 20, max_concurrent: int = 2, 
         async with busy:
             engine = p["engine"]
             call = {"feature": "layout", "profile": name, "model": p.get("model") or engine}
+            t0 = time.monotonic()
             try:
                 if engine == "yolo-onnx":
                     answer, u = await asyncio.to_thread(run_yolo, p, body), {}
@@ -347,12 +363,12 @@ def make_app(profiles: dict, max_body: int = 10 << 20, max_concurrent: int = 2, 
             except upstream_auth.TokenError as e:  # never reached the model: no usage row
                 return JSONResponse({"error": str(e)}, 502)
             except Exception as e:  # noqa: BLE001  BadUpstream or a failed call: the parser escalates
-                usage.record(job, **call, outcome="error", unit="tokens" if engine == "openai-vlm" else "pages", input=0, output=0)
+                usage.record(job, **call, duration_ms=_ms(t0), outcome="error", unit="tokens" if engine in ("openai-vlm", "mineru") else "pages", input=0, output=0)
                 return JSONResponse({"error": f"upstream failed ({type(e).__name__}{': ' + str(e) if isinstance(e, BadUpstream) else ''})"}, 502)
-            if engine == "openai-vlm":
-                usage.record(job, **call, outcome="ok", unit="tokens", input=u.get("prompt_tokens", 0), output=u.get("completion_tokens", 0))
+            if engine in ("openai-vlm", "mineru"):
+                usage.record(job, **call, duration_ms=_ms(t0), outcome="ok", unit="tokens", input=u.get("prompt_tokens", 0), output=u.get("completion_tokens", 0))
             else:
-                usage.record(job, **call, outcome="ok", unit="pages", input=1, output=0)
+                usage.record(job, **call, duration_ms=_ms(t0), outcome="ok", unit="pages", input=1, output=0)
             answer["escalate_below"] = p["escalate_below"] if "escalate_below" in p else ESCALATE_BELOW[engine]
             answer["max_figure_members"] = int(p.get("max_figure_members") or MAX_FIGURE_MEMBERS[engine])
             return JSONResponse(answer)

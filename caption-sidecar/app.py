@@ -13,6 +13,7 @@ import hmac
 import json
 import os
 import sys
+import time
 
 import httpx
 from starlette.applications import Starlette
@@ -86,6 +87,10 @@ async def call_upstream(c: httpx.AsyncClient, p: dict, frames: list, times: list
     return {"text": (ch.get("message") or {}).get("content") or "", "finish_reason": ch.get("finish_reason"), "block_reason": block, "model": p["model"]}, d.get("usage") or {}
 
 
+def _ms(t0: float) -> int:
+    return round((time.monotonic() - t0) * 1000)
+
+
 def make_app(profiles: dict, max_body: int = 32 << 20, timeout: float = 120, transport=None, admin_token: str | None = None,
              max_calls: int = 20000) -> Starlette:
     upstream_auth.validate(profiles)
@@ -115,6 +120,7 @@ def make_app(profiles: dict, max_body: int = 32 << 20, timeout: float = 120, tra
         except ValueError:
             return JSONResponse({"error": "bad request"}, 400)
         call = {"feature": "caption", "profile": name, "model": p["model"]}
+        t0 = time.monotonic()
         try:
             async with httpx.AsyncClient(timeout=timeout, transport=transport) as c:
                 res = await call_upstream(c, p, frames, times, name)
@@ -123,13 +129,13 @@ def make_app(profiles: dict, max_body: int = 32 << 20, timeout: float = 120, tra
         except upstream_auth.TokenError as e:  # never reached the model: no usage row
             return JSONResponse({"error": str(e)}, 502)
         except Exception as e:  # noqa: BLE001  the processor counts the attempt as failed
-            usage.record(job, **call, outcome="error", unit="tokens", input=0, output=0)
+            usage.record(job, **call, duration_ms=_ms(t0), outcome="error", unit="tokens", input=0, output=0)
             return JSONResponse({"error": f"upstream failed ({type(e).__name__})"}, 502)
         if isinstance(res, JSONResponse):  # upstream busy: not a model call, no usage row
             return res
         answer, u = res
         outcome = "blocked" if answer["block_reason"] or str(answer["finish_reason"]).lower() in ("content_filter", "safety") else "ok"
-        usage.record(job, **call, outcome=outcome, unit="tokens", input=u.get("prompt_tokens", 0), output=u.get("completion_tokens", 0))
+        usage.record(job, **call, duration_ms=_ms(t0), outcome=outcome, unit="tokens", input=u.get("prompt_tokens", 0), output=u.get("completion_tokens", 0))
         return JSONResponse(answer)
 
     return Starlette(routes=[Route("/process", process, methods=["POST"]), Route("/health", lambda r: JSONResponse({"ok": True})), *usage.routes(profiles)])

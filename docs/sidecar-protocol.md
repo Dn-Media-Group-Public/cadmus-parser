@@ -40,6 +40,8 @@ A sidecar that spends money on behalf of a job can report it. With an `ADMIN_TOK
 - `GET /admin/jobs/<id>/usage` -> `{"calls": [...], "truncated": bool}`, and drops the record and the token. `DELETE /admin/jobs/<id>` drops without reading.
 - Job tokens expire after `ttl` seconds (the wrapper sends the job's deadline plus a margin).
 
+Each record has `duration_ms`, the time spent on the upstream call. See also: [Plan: Bulk parsing fixes](implemented-plans/bulk-parsing-fixes.md)
+
 Record format and `status.json`: see the [reference](reference.md#statusjson-and-indexjson). `common/usage.py` implements all of it; the `ocr-sidecar`, `asr-sidecar` and `caption-sidecar` use it.
 See also: [Plan: sidecar usage reporting](implemented-plans/03-sidecar-usage-reporting.md)
 
@@ -75,7 +77,8 @@ There is a written spec only: no conformance suite and no skeleton service. The 
 **Common response** for every engine: `{"engine", "model", "width", "height", "boxes": [{"label": "picture|table|text|title|other", "bbox": [x0, y0, x1, y1], "score"}], "score"?, "escalate_below", "max_figure_members"}`;
 `bbox` is in pixels of the image that was sent; `score` is the engine's page-level confidence when it has one; `escalate_below` and `max_figure_members` are the profile's effective values (its own or the engine's
 default) so that the parser needs no copy of the table. A `mode: full` profile adds `markdown` to each box (none for pictures), in reading order, and `"full": true`. Unparseable upstream output is a 502,
-never an empty list. Usage is recorded per page (`unit: pages`) or per token for a VLM.
+never an empty list. Usage is recorded per page (`unit: pages`) or per token (`unit: tokens`) for `openai-vlm` and `mineru`.
+See also: [Plan: Bulk parsing fixes](implemented-plans/bulk-parsing-fixes.md)
 
 **`mineru`** (MinerU2.5-Pro): `base_url` is the model's OpenAI-compatible server (ending in `/v1`), `model`, `auth` as for the other engines. The sidecar uses the `layout_detect` call of `mineru-vl-utils` (one request, prompt
 `Layout Detection:`, boxes as 0-1 fractions) with the Authorization header of the profile's auth (fetched per request: the client cannot refresh a token); the fractions are scaled to the sent image, clipped, boxes under 8 px dropped;

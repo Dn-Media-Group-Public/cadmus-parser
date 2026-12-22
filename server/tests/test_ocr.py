@@ -136,7 +136,7 @@ def documents(monkeypatch, tmp_path, words):
     monkeypatch.setenv("CADMUS_OCR_TOKEN", "t")
     monkeypatch.setattr(ocr, "remote_ocr", lambda *a, **k: (words, False))
     s = Sink()
-    parse.Documents().process(s, NS(path=str(f), rel="a.png", size=1), Ctx())
+    parse.Documents().process(s, NS(path=str(f), rel="a.png", size=1, depth=0), Ctx())
     return s
 
 

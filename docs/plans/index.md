@@ -8,4 +8,3 @@ Implementation order: `processor-handoff` (done: [implemented](../implemented-pl
 `figure-extraction` is done: [implemented](../implemented-plans/figure-extraction.md). `thin-sidecars` is done: [implemented](../implemented-plans/thin-sidecars.md). The `oauth2-upstream-auth` plan is done: [implemented](../implemented-plans/oauth2-upstream-auth.md). `page-images` is done: [implemented](../implemented-plans/page-images.md).
 
 - [media-markdown](media-markdown.md) — combined time-interleaved `parsed/<path>.md` for images, video and audio from ASR, captions and frame OCR
-- [bulk-parsing-fixes](bulk-parsing-fixes.md) — draft: keep pages past the OCR cap, sidecar calls bypass the proxy, MinerU tokens, call durations

@@ -37,6 +37,9 @@ class Sink:
     def fail(self, kind: str, reason: str) -> None: ...  # the file has no parse result: kind "error" | "no_processor" (index.json `failed`)
     def done(self) -> None: ...  # a top-level input has been run to the end
 
+    def warn(self, code: str, **fields) -> None:
+        """A machine-readable note: `warnings` in status.json. The only code is "ocr_page_cap" (field `pages_skipped`): the wrapper fails the job on any other."""
+
 
 class PipeSinks:
     """One per job: the sinks of its input files, writing to the protocol pipe. An output path is announced once per job: a second write
@@ -108,6 +111,9 @@ class _PipeSink(Sink):
     def note(self, text):
         self.s.announce({"in": self.address, "note": text[:1000]})
 
+    def warn(self, code, **fields):
+        self.s.announce({"in": self.address, "warning": {"code": code, **fields}})
+
     def fail(self, kind, reason):
         self.s.announce({"in": self.address, "failed": {"kind": kind, "reason": reason[:500]}})
 
@@ -162,6 +168,9 @@ class _Rec(Sink):
 
     def note(self, text):
         self.sink.note(text)
+
+    def warn(self, code, **fields):
+        self.sink.warn(code, **fields)
 
     def fail(self, kind, reason):
         self.sink.fail(kind, reason)

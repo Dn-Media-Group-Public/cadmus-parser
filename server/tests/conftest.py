@@ -11,7 +11,7 @@ class MemSink(worker.Sink):
     """Collects what the worker would hand to the wrapper, over all input files."""
 
     def __init__(self):
-        self.files, self.text, self.notes, self.info_by, self.failed = {}, set(), [], {}, []
+        self.files, self.text, self.notes, self.info_by, self.failed, self.warnings = {}, set(), [], {}, [], []
 
     def for_file(self, address):
         outer, rel = self, ".d/".join(address)
@@ -30,6 +30,9 @@ class MemSink(worker.Sink):
 
             def note(self, text):
                 outer.notes.append(text)
+
+            def warn(self, code, **fields):
+                outer.warnings.append({"code": code, **fields})
 
             def fail(self, kind, reason):
                 outer.failed.append((address, kind, reason))

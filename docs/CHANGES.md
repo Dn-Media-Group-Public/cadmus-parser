@@ -1,5 +1,14 @@
 # Changes and migration
 
+## Bulk parsing fixes
+
+See also: [Plan: Bulk parsing fixes](implemented-plans/bulk-parsing-fixes.md).
+
+- Changed: pages past `CADMUS_OCR_MAX_PAGES` are no longer cut from the output; only their OCR is skipped. `status.json` has `warnings` (`ocr_page_cap`).
+- Changed: `mineru` usage records are in `unit: "tokens"` (was one `pages` per call).
+- New: usage records have `duration_ms`.
+- Fixed: the wrapper's sidecar calls ignore `HTTP_PROXY`; listing the sidecars in `NO_PROXY` is no longer needed.
+
 ## MinerU + LightOn OCR (breaking: Tesseract is gone)
 
 See also: [Plan: MinerU + LightOn OCR](implemented-plans/ocr-models.md).

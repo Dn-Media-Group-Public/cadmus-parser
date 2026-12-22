@@ -67,7 +67,7 @@ class Upper:
   member; `file.size`.
 - `sink.put_bytes(rel, data, content_type, meta=None)` and `sink.put_file(rel, src, content_type, meta=None)` (`src`, a file in `ctx.work`, also goes to the
   output, as a hard link; it stays in scratch) write `rel`, a path below the output base starting with one of your `top_dirs` and at least one more element. `sink.info(content_type=None, meta=None,
-  size=None)` says something about the input itself (`size` counts only for archive members); `sink.note(text)` adds a note to its entry. `meta` is a small
+  size=None)` says something about the input itself (`size` counts only for archive members); `sink.note(text)` adds a note to its entry; `sink.warn("ocr_page_cap", pages_skipped=n)` adds to `warnings` in `status.json` (no other code exists, and the wrapper fails the job on one; see also: [Plan: Bulk parsing fixes](implemented-plans/bulk-parsing-fixes.md)). `meta` is a small
   JSON object (at most 2000 bytes) passed through to `index.json`, e.g. `{"text": true}`. All of it is untrusted by the client: the parser may be hostile.
 - `ctx.options` is this processor's own entry of the job's `options`; `ctx.features` the feature names the job asked for (their `<PREFIX>_URL` /
   `<PREFIX>_TOKEN` are in the environment, for the profile it named); `ctx.work` the job's scratch directory. Scratch is

@@ -189,14 +189,14 @@ def make_pdf(n_pages=3) -> bytes:
     return b.getvalue()
 
 
-def run_tree(files: dict, features=(), options=None):
+def run_tree(files: dict, features=(), options=None, procs=None):
     d = tempfile.mkdtemp()
     for name, data in files.items():
         os.makedirs(os.path.dirname(f"{d}/in/tree/{name}"), exist_ok=True)
         open(f"{d}/in/tree/{name}", "wb").write(data)
     os.makedirs(f"{d}/work")
     s = MemSink()
-    procs = processors.order([c() for c in parse.PROCESSORS] + [page_ocr.PageOcr()])
+    procs = procs or processors.order([c() for c in parse.PROCESSORS] + [page_ocr.PageOcr()])
     worker.Runner(s, procs, {"files": {"ctypes": {n: "application/pdf" for n in files}}, **(options or {})}, list(features), f"{d}/work").run_tree(f"{d}/in/tree")
     shutil.rmtree(d, ignore_errors=True)
     return s
@@ -390,3 +390,27 @@ def test_thresholds_change_the_outcome(monkeypatch):
     assert pages_json(s)[0]["candidates"][0]["kind"] == "object"
     s = pdf_run(monkeypatch, pdf, options={"page-ocr": {"min_object_cover": 1.5, "min_stddev": 999}})
     assert pages_json(s)[0]["candidates"][0]["skipped"] == "blank"
+
+
+def test_pages_past_the_ocr_cap_keep_their_text_and_are_not_ocred(monkeypatch):
+    pdfium = pytest.importorskip("pypdfium2")
+    scan = Image.effect_noise((200, 100), 64)  # one image covering each page: a scan
+    doc = pdfium.PdfDocument.new()
+    for _ in range(4):
+        one = pdfium.PdfDocument(image_pdf([(scan, (0, 0, 200, 100))]))
+        doc.import_pages(one)
+    b = io.BytesIO()
+    doc.save(b)
+    ocred = []
+    monkeypatch.setattr(ocr, "MAX_PAGES", 2)
+    monkeypatch.setattr(ocr, "ocr_page", lambda *a: ocred.append(a[3]) or {"text": "OCR", "how": "x", "notes": [], "figures": [], "redactions": [], "tables": [],
+                        "profile": None, "engine": None, "max_figure_members": None, "size": [1, 1], "route": None, "words": 1, "ocr_failed": False, "layout_failed": False})
+    from cadmus_parser_server import metadata
+    monkeypatch.setattr(metadata, "extract_metadata", lambda *a, **k: {})
+    s = pdf_run(monkeypatch, b.getvalue(), text="the layer text of this page is long enough", procs=processors.order(processors.load()))  # with media-decode: members are images
+    md = s.files["parsed/d.pdf.md"].decode()
+    assert md.count("the layer text") == 4 and "<!-- page 4 -->" in md
+    assert s.warnings == [{"code": "ocr_page_cap", "pages_skipped": 2}]
+    assert "original/d.pdf.d/page-0003/fig-1.png" in s.files  # the image objects of a skipped page are still extracted
+    assert "media/d.pdf.d/page-0003/fig-1.png/thumb.jpg" in s.files
+    assert sorted(ocred) == ["page-0001", "page-0002"]  # and not OCRed as members either

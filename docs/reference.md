@@ -44,14 +44,20 @@ when its current credential expires.
 Written under the output base; `index.json` first, then `status.json`. Never listed inside the index. Example output trees per input kind: [output examples](output-examples.md).
 
 ```json
-{"status": "running" | "done" | "failed", "owner_replica": "...", "updated": 1700000000.0, "error"?: "...", "traceback"?: "...", "usage"?: {"calls": [...], "truncated": false, "error"?: "..."}}
+{"status": "running" | "done" | "failed", "owner_replica": "...", "updated": 1700000000.0, "error"?: "...", "traceback"?: "...", "usage"?: {"calls": [...], "truncated": false, "error"?: "..."},
+ "warnings"?: [{"code": "ocr_page_cap", "file": ["<input path>", "<member path>"...], "pages_skipped": 12}]}
 ```
 
 `usage` is written once the job ends (done or failed), only if the job asked for a feature whose sidecar reports usage (`admin_token` in its generated `CADMUS_<F>_TABLE`
 entry). One record per upstream attempt, written by the trusted sidecar, never the processor: `{"feature", "profile", "model", "outcome": "ok" | "error" (a sidecar
-may also use "invalid" | "blocked"), "unit": "tokens" | "audio_seconds", "input", "output", "t"}`. At most `CADMUS_PARSE_USAGE_MAX_CALLS` records are kept (first ones),
+may also use "invalid" | "blocked"), "unit": "tokens" | "audio_seconds", "input", "output", "duration_ms", "t"}` (`duration_ms`: time spent on the upstream call). At most `CADMUS_PARSE_USAGE_MAX_CALLS` records are kept (first ones),
 then `truncated` is true. `error` means a sidecar could not be reached to register or collect: the job result is unaffected and the records of that feature are missing.
 See also: [Plan: sidecar usage reporting](implemented-plans/03-sidecar-usage-reporting.md)
+
+`warnings` is written once the job ends, only when there is one, so a client need not parse note text. `ocr_page_cap`: the file had more pages to OCR than
+`CADMUS_OCR_MAX_PAGES`; `pages_skipped` of them were not OCRed. See also: [Plan: Bulk parsing fixes](implemented-plans/bulk-parsing-fixes.md)
+
+The wrapper's calls to the sidecars never use an HTTP proxy.
 
 `running` is rewritten every 10 s; a `running` older than 30 s means the wrapper is lost (the client library applies the rule: `Client.status`).
 
@@ -84,10 +90,12 @@ The parser writes one JSON object per line (at most 4096 bytes, one `write`) on 
 | `{"in": ["a.zip", "docs/m.pdf"], "path": "parsed/x.md", "content_type"?, "meta"?}` | an output file of that input (one element per archive level); the file is under `<jobdir>/out/` |
 | `{"in": [...], "info": {"content_type"?, "meta"?, "size"?}}` | about the input itself (`size` only counts for members) |
 | `{"in": [...], "note": "..."}` / `{"note": "..."}` | a note on the entry / on the whole index |
+| `{"in": [...], "warning": {"code": "ocr_page_cap", "pages_skipped": 12}}` | an entry of `warnings` in `status.json`; any other `code` is a protocol violation |
 | `{"error": "..."}` | the worker could not start (a processor cycle); the job fails with this reason |
 
 An unknown input, a bad path (absolute, `..`, outside the declared top-level directories, not a regular file, a symlink), a record that is not JSON, too long,
 or too many (`max_records`) is a protocol violation: the job fails and the parser is killed. An output path is accepted once per job.
+See also: [Plan: Bulk parsing fixes](implemented-plans/bulk-parsing-fixes.md)
 
 ## Processor entry points
 
@@ -139,7 +147,7 @@ See also: [Plan: Env-only configuration](implemented-plans/env-only-config.md)
 | `CADMUS_LAYOUT_DEFAULT_CHAIN`, `CADMUS_LAYOUT_ALLOWED` | parser | (the parser gets `CADMUS_LAYOUT_CHAIN` = the profiles the job named, in order, `[{name, url, token}]`) profile names: the chain used when a job asks for `layout` without naming profiles; the profiles a job may name (unset = all, a one-name list forces that profile) |
 | `CADMUS_LAYOUT_PROFILES`, `CADMUS_LAYOUT_MAX_BODY`, `CADMUS_LAYOUT_MAX_CONCURRENT`, `CADMUS_LAYOUT_TIMEOUT` | layout-sidecar | its own profile table (see Figure extraction below), usage reporting, caps |
 | `CADMUS_LAYOUT_TIMEOUT`, `CADMUS_LAYOUT_BUSY_WAIT` | parser (forwarded) | seconds per sidecar call (default 120); first wait on a 503 (default 3, doubling, jittered) |
-| `CADMUS_OCR_MIN_CHARS`, `CADMUS_OCR_DPI`, `CADMUS_OCR_MAX_PAGES`, `CADMUS_OCR_MAX_SIDE` | parser (forwarded) | a PDF text layer of at least this many characters (20) counts as a text layer; render DPI (200); pages OCRed per file (50); longest side sent to the models (2048) |
+| `CADMUS_OCR_MIN_CHARS`, `CADMUS_OCR_DPI`, `CADMUS_OCR_MAX_PAGES`, `CADMUS_OCR_MAX_SIDE` | parser (forwarded) | a PDF text layer of at least this many characters (20) counts as a text layer; render DPI (200); pages OCRed per file (50; pages past it are still output, see [Images of PDF pages](#images-of-pdf-pages)); longest side sent to the models (2048) |
 | `CADMUS_OCR_ROUTE_*`, `CADMUS_OCR_FRAMES_*`, `CADMUS_LAYOUT_IMAGE_*` | overlay / sidecar | the same variables as `CADMUS_OCR_*` / `CADMUS_LAYOUT_*` for the further sidecar instances of the `ocr-route`, `ocr-frames` and `layout-image` features (`_PROFILES`, `_TIMEOUT`, `_MAX_BODY`, ...) |
 | `CADMUS_PARSE_POOL_SIZE` | parser | parsers per replica (default 4); a full replica answers 503 |
 | `CADMUS_PARSE_UID_BASE` | parser | first pool uid (default 20000) |
@@ -292,7 +300,13 @@ Output: the crops are members of the real file, `doc.pdf.d/page-0003/fig-1.png` 
 full-resolution page, "page_size", "score", "profile", "engine"}]`. Notes name the profile that answered and any escalation (`d.pdf: page 3: layout docling (escalated from cheap)`). Past the cap the remaining figures are not extracted and a note says so. A `docling-serve` profile with `mode: full` also gives the page text
 (reading order, headings, tables as Markdown, `![](page-0003/fig-1.png)` links) which **replaces** that page's `ocr` text, and tables as `page-0003/table-1.md` members; other profiles never change the page text.
 
-**Images of PDF pages.** Per page: (1) a text layer's pdfium text is always the page text. (2) When the union of the page's image objects covers at least `min_object_cover` (0.9) of it, the page is a
+#### Images of PDF pages
+
+**OCR page cap.** `CADMUS_OCR_MAX_PAGES` limits which pages are OCRed, not which pages are output. A page past it keeps its text layer (nothing if it has none), its image objects
+are extracted as on any page (also a full-page scan), and images extracted from a page that would have been OCRed are not OCRed either. A note and a `warnings` entry in `status.json` give the number of
+pages not OCRed. See also: [Plan: Bulk parsing fixes](implemented-plans/bulk-parsing-fixes.md)
+
+Per page: (1) a text layer's pdfium text is always the page text. (2) When the union of the page's image objects covers at least `min_object_cover` (0.9) of it, the page is a
 scan: it is OCRed (also with a text layer; the OCR text is appended to the layer text, not de-duplicated) through the page flow above; there are no tiers and no full-page figure: a photo page gets the
 boxes of the image route (a whole-page box when it is a whole-page photo). (3) Every embedded image object of a non-scan page is extracted on its own at native resolution, text layer or not. All of them are figure members
 (`label: "picture"`), captioned by the normal image chain when `caption` is on. Filtered out, with a note: area below `min_area_frac`, blank (pixel stddev below `min_stddev`, 2), a repeat within the file.

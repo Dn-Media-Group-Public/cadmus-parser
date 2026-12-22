@@ -9,6 +9,7 @@ import hmac
 import json
 import os
 import sys
+import time
 
 import httpx
 from starlette.applications import Starlette
@@ -39,6 +40,10 @@ def profile_for(profiles: dict, auth_header: str, usage: Usage | None = None) ->
     return found
 
 
+def _ms(t0: float) -> int:
+    return round((time.monotonic() - t0) * 1000)
+
+
 def make_app(profiles: dict, max_body: int = 10 << 20, timeout: float = 120, transport=None, admin_token: str | None = None, max_calls: int = 20000) -> Starlette:
     upstream_auth.validate(profiles)
     usage = Usage(admin_token, max_calls)
@@ -60,6 +65,7 @@ def make_app(profiles: dict, max_body: int = 10 << 20, timeout: float = 120, tra
         msg = {"role": "user", "content": parts}
         name = next(n for n, v in profiles.items() if v is p)
         call = {"feature": "ocr", "profile": name, "model": p["model"], "unit": "tokens"}
+        t0 = time.monotonic()
         try:
             n, chunks = await stream_body.incoming(request, max_body)
             hdrs, body = stream_body.json_body({"model": p["model"], "messages": [msg], "temperature": 0, **({"max_tokens": int(p["max_tokens"])} if p.get("max_tokens") else {})}, n, chunks)
@@ -71,14 +77,14 @@ def make_app(profiles: dict, max_body: int = 10 << 20, timeout: float = 120, tra
                 data = r.json()
                 text = data["choices"][0]["message"]["content"] or ""
                 u = data.get("usage") or {}
-                usage.record(job, **call, outcome="ok", input=u.get("prompt_tokens", 0), output=u.get("completion_tokens", 0))
+                usage.record(job, **call, duration_ms=_ms(t0), outcome="ok", input=u.get("prompt_tokens", 0), output=u.get("completion_tokens", 0))
                 return PlainTextResponse(text, headers={"X-Truncated": "1"} if data["choices"][0].get("finish_reason") == "length" else None)
         except TooLarge:
             return JSONResponse({"error": "body too large"}, 413)
         except upstream_auth.TokenError as e:  # never reached the model: no usage row
             return JSONResponse({"error": str(e)}, 502)
         except Exception as e:  # noqa: BLE001  the parser notes why and leaves the page text empty
-            usage.record(job, **call, outcome="error", input=0, output=0)
+            usage.record(job, **call, duration_ms=_ms(t0), outcome="error", input=0, output=0)
             return JSONResponse({"error": f"upstream failed ({type(e).__name__})"}, 502)
 
     return Starlette(routes=[Route("/process", process, methods=["POST"]), Route("/health", lambda r: JSONResponse({"ok": True})), *usage.routes(profiles)])
