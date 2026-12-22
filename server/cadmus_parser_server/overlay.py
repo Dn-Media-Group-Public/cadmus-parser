@@ -63,7 +63,8 @@ def overlay(environ: Mapping[str, str]) -> dict:
             raise SystemExit(f"CADMUS_{F}_PROFILES: profile(s) {', '.join(bad)} set `token`; it is derived from CADMUS_WRAPPER_TOKEN, remove it")
         admin = derive(key, feature, "admin")
         url = f"http://{feature}-sidecar:8080"
-        table = {n: {"url": url, "token": derive(key, feature, n), "admin_token": admin} for n in profiles}
+        table = {n: {"url": url, "token": derive(key, feature, n), "admin_token": admin, **({"reocr": True} if feature == "ocr" and p.get("reocr") else {})}
+                 for n, p in profiles.items()}  # reocr is read by the parser, not the sidecar
         parser.setdefault("environment", {})[f"CADMUS_{F}_TABLE"] = json.dumps(table)
         if feature in FALLBACKS:
             parser["environment"][f"CADMUS_{FALLBACKS[feature]}_TABLE"] = json.dumps(table)

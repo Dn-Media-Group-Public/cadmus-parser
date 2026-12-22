@@ -17,4 +17,5 @@
 - [thin-sidecars](thin-sidecars.md) — no concurrency cap in the ocr/asr/caption sidecars, streamed bodies, upstream busy forwarded as 503, the parser waits (jittered, optional `CADMUS_PARSER_MAX_RETRY_TIME`/`_MAX_RETRIES` fail the job `rate limited`), `index.json` `failed`
 - [ocr-models](ocr-models.md) — Tesseract replaced by remote MinerU boxes + LightOnOCR text; router (PaddleOCR-VL, Granite), orientation worker, redaction guard, optional vLLM serving containers; spike results on an L4
 - [bulk-parsing-fixes](bulk-parsing-fixes.md) — pages past the OCR cap kept (with a `warnings` entry), sidecar calls bypass the proxy, MinerU usage in tokens, `duration_ms`
+- [skip-already-ocred-pages](skip-already-ocred-pages.md) — no re-OCR of PDF pages that already carry a hidden OCR text layer (profile setting `reocr` to force it)
 - [upstream-overflow-retry](upstream-overflow-retry.md) — the overflow 500 of a scale-to-zero upstream is busy; the layout sidecar forwards upstream busy as 503

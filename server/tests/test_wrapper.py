@@ -614,3 +614,13 @@ def test_warnings_are_written_to_status(service):
     j = s.job({"a.md": b"# a"})
     j.post()
     assert j.wait()["warnings"] == [{"code": "ocr_page_cap", "file": ["a.md"], "pages_skipped": 3}]
+
+
+def test_reocr_profile_is_told_to_the_parser(service):
+    side = {"url": "http://x", "token": "t"}
+    s = service(profiles={"ocr": {"plain": side, "again": {**side, "reocr": True}}},
+                parser_cmd=hostile("os.write(1, json.dumps({'note': os.environ.get('CADMUS_OCR_REOCR', '-')}).encode() + b'\\n')"))
+    for profile, want in (("again", "1"), ("plain", "-")):
+        j = s.job({"a.md": b"# a"})
+        j.post(features={"ocr": profile})
+        assert j.wait()["status"] == "done" and j.index()["notes"] == want

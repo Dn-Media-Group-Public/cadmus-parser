@@ -85,6 +85,11 @@ def pick_route(img, o: dict, notes: list) -> tuple[str, int | None]:
     return ("text" if n >= int(o["router_min_words"]) else "image"), n
 
 
+def ocred_kind(words: int, o: dict) -> str:
+    """The layout chain of an already OCRed page: its hidden text stands in for the router read."""
+    return "layout" if words >= int(o["ocred_min_words"]) else "layout-image"
+
+
 # ---- orientation --------------------------------------------------------------------------------------------------
 
 ORIENT_MODEL = "/models/PP-LCNet_x1_0_doc_ori"  # baked into the image at a pinned revision; no download at runtime
@@ -144,7 +149,7 @@ def orientation(img, o: dict, notes: list) -> int:
 # ---- the page -----------------------------------------------------------------------------------------------------
 
 PAGE_DEFAULTS = {"max_side": MAX_SIDE, "score_min": 0.3, "min_side": 64, "min_area_frac": 0.01, "whole_frac": 0.95, "max_figures": 30, "workers": 4, "min_object_cover": 0.9, "min_stddev": 2.0,
-                 "router_min_words": 20, "orient_min_score": 0.6, "max_black_frac": 0.95, "dark": 16}
+                 "router_min_words": 20, "ocred_min_words": 30, "orient_min_score": 0.6, "max_black_frac": 0.95, "dark": 16}
 
 
 def _kept_pictures(boxes: list, scale: tuple, size: tuple, o: dict, drop_whole: bool = False) -> list:
@@ -167,11 +172,12 @@ def black_fraction(crop, dark: int) -> float:
     return sum(h[:dark]) / max(1, crop.width * crop.height)
 
 
-def ocr_page(img, o: dict, out_dir: str, prefix: str = "page-0001", want_layout: bool = False, drop_whole: bool = False) -> dict:
+def ocr_page(img, o: dict, out_dir: str, prefix: str = "page-0001", want_layout: bool = False, drop_whole: bool = False, ocred_words: int | None = None) -> dict:
     """Everything for one page image: the router, then on the text route LightOn's text and the layout chain (in parallel), on the image route the `layout-image` chain only; the text
     (the answering profile's markdown for a `full` one, else the OCR text followed by the figure links in reading order), and the figure crops (`member-NNNN.png`, rotated upright by
     the page's orientation) and table files (`member-tNNNN.md`) in `out_dir`, cut from the full-resolution image. A box whose crop is almost all black is a redaction: no file,
     no link, recorded in `redactions`. `want_layout`: the job may have layout (false for the crops of an earlier page). `drop_whole`: the page is a standalone image file, not a PDF page: no figure covering `whole_frac` of it. `prefix` names the members (`<prefix>/fig-1.png`).
+    `ocred_words`: the page is already OCRed and has this many words of hidden text: no OCR and no router call, `text` is the figure links only (also with a `full` profile).
     Returns {route, words, text, how, notes, full, profile, engine, max_figure_members, ocr_failed, layout_failed, figures: [{file, member, bbox, score}], redactions: [{bbox, score}],
     tables: [{file, member, bbox}], size}. Never raises for OCR or layout failures."""
     from PIL import Image
@@ -181,11 +187,16 @@ def ocr_page(img, o: dict, out_dir: str, prefix: str = "page-0001", want_layout:
          "layout_failed": False, "figures": [], "redactions": [], "tables": [], "size": [img.width, img.height]}
     if img.width * img.height > Image.MAX_IMAGE_PIXELS:
         return {**r, "how": "skipped: image too large"}
-    r["route"], r["words"] = pick_route(img, o, r["notes"])
-    kind = "layout" if r["route"] == "text" else "layout-image"
-    want_text = r["route"] == "text" and enabled("ocr")
+    reuse = ocred_words is not None
+    if reuse:
+        kind = ocred_kind(ocred_words, o)
+        r["route"], r["words"] = "text" if kind == "layout" else "image", ocred_words
+    else:
+        r["route"], r["words"] = pick_route(img, o, r["notes"])
+        kind = "layout" if r["route"] == "text" else "layout-image"
+    want_text = not reuse and r["route"] == "text" and enabled("ocr")
     want_boxes = want_layout and layout.enabled(kind)
-    if r["route"] == "image":
+    if r["route"] == "image" and not reuse:
         r["notes"].append("image page: no text")
     text, ans = "", None
     with ThreadPoolExecutor(2) as ex:  # two independent upstreams
@@ -208,7 +219,7 @@ def ocr_page(img, o: dict, out_dir: str, prefix: str = "page-0001", want_layout:
     r["text"] = text
     if ans is None:
         return r
-    r["engine"], r["max_figure_members"], r["full"] = ans.get("engine"), ans.get("max_figure_members"), bool(ans.get("full"))
+    r["engine"], r["max_figure_members"], r["full"] = ans.get("engine"), ans.get("max_figure_members"), bool(ans.get("full")) and not reuse  # its Markdown would be a re-OCR
     scale = (img.width / ans["width"], img.height / ans["height"])
     os.makedirs(out_dir, exist_ok=True)
     figs, md = _kept_pictures(ans["boxes"], scale, img.size, o, drop_whole), []

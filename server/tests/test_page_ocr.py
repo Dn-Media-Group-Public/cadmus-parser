@@ -423,3 +423,109 @@ def test_whole_image_box_dropped_only_for_image_files():
     o = dict(ocr.PAGE_DEFAULTS)
     assert len(ocr._kept_pictures(boxes, (1, 1), (1170, 413), o)) == 2  # a PDF page keeps a whole-page figure
     assert len(ocr._kept_pictures(boxes, (1, 1), (1170, 413), o, drop_whole=True)) == 1  # a standalone image does not
+
+
+# ---- already OCRed pages (docs/implemented-plans/skip-already-ocred-pages.md) -----------------------------------------
+
+LAYER = "hidden layer words from an earlier scan"
+
+
+def scan_pdf(items) -> bytes:
+    """One 200x100 pt page; `items` in paint order: "image" (covers the page), ("invisible" | "visible", text)."""
+    import ctypes
+
+    pdfium = pytest.importorskip("pypdfium2")
+    raw = pdfium.raw
+    pdf = pdfium.PdfDocument.new()
+    pg = pdf.new_page(200, 100)
+    for i, it in enumerate(items):
+        if it == "image":
+            obj = pdfium.PdfImage.new(pdf)
+            obj.set_bitmap(pdfium.PdfBitmap.from_pil(noisy(80, 40).convert("RGBA")))
+            obj.set_matrix(pdfium.PdfMatrix().scale(200, 100))
+            pg.insert_obj(obj)
+            continue
+        mode, text = it
+        obj = raw.FPDFPageObj_NewTextObj(pdf, b"Helvetica", 4)
+        units = (ctypes.c_ushort * (len(text) + 1))(*map(ord, text), 0)
+        raw.FPDFText_SetText(obj, units)
+        raw.FPDFTextObj_SetTextRenderMode(obj, raw.FPDF_TEXTRENDERMODE_INVISIBLE if mode == "invisible" else raw.FPDF_TEXTRENDERMODE_FILL)
+        raw.FPDFPageObj_Transform(obj, 1, 0, 0, 1, 10, 10 + 10 * i)
+        raw.FPDFPage_InsertObject(pg, obj)
+    pg.gen_content()
+    b = io.BytesIO()
+    pdf.save(b)
+    return b.getvalue()
+
+
+@pytest.mark.parametrize("items, hidden", [
+    (["image", ("invisible", LAYER)], LAYER),  # invisible text over the image
+    ([("visible", LAYER), "image"], LAYER),  # visible text behind it
+    (["image", ("visible", LAYER)], ""),  # on top: not hidden
+    (["image", ("invisible", "too short")], "too short"),
+    (["image", ("invisible", LAYER), ("visible", "a visible stamp")], LAYER),
+])
+def test_hidden_text(items, hidden):
+    pdfium = pytest.importorskip("pypdfium2")
+    assert " ".join(page_ocr._hidden_text(pdfium.PdfDocument(scan_pdf(items))[0])) == hidden
+
+
+def reuse_run(monkeypatch, features=("layout",), words=LAYER, chains=("CADMUS_LAYOUT_CHAIN",), boxes=None, **ans):
+    """One already OCRed page; returns (sink, the OCR roles called on the whole page (the crops are OCRed as members), the layout chains called)."""
+    roles, used = [], []
+
+    def remote(img, role="ocr", ct="image/png"):
+        if Image.open(io.BytesIO(img)).size == (400, 200):
+            roles.append(role)
+        return "fresh ocr " + TEXT, False
+    monkeypatch.setattr(ocr, "remote_ocr", remote)
+    route(monkeypatch)
+    for var in chains:
+        chain(monkeypatch, var.removeprefix("CADMUS_").lower(), var=var)
+    monkeypatch.setattr(ocr, "DPI", 144)
+    monkeypatch.setattr(layout, "call", lambda e, p: used.append(e["name"]) or answer(boxes or [pic(50, 20, 250, 150)], width=400, height=200, **ans))
+    from cadmus_parser_server import extract
+    monkeypatch.setattr(extract, "file_to_markdown", lambda *a: "md")
+    pieces = [words] if isinstance(words, str) else words  # one text object each
+    return run_tree({"d.pdf": scan_pdf(["image", *(("invisible", w) for w in pieces)])}, features=list(features)), roles, used
+
+
+def test_already_ocred_page_gets_layout_but_no_ocr_or_router_call(monkeypatch):
+    s, roles, used = reuse_run(monkeypatch)
+    assert roles == [] and used == []  # 7 words: `layout-image`, which is not configured
+    assert s.files["parsed/d.pdf.md"] == b"md" and "d.pdf: page 1 already OCRed: not re-OCRed" in s.notes
+    (p,) = pages_json(s)
+    assert p["already_ocred"] and p["candidates"] == [] and not any(k.startswith("original/d.pdf.d/") for k in s.files)  # no render, no full-page bitmap
+
+    s, roles, used = reuse_run(monkeypatch, words="many words " * 20)
+    assert roles == [] and used == ["layout_chain"]
+    md = s.files["parsed/d.pdf.md"].decode()
+    assert md.startswith("<!-- page 1 -->") and md.index("many words") < md.index("![](page-0001/fig-1.png)") and "fresh ocr" not in md
+    assert pages_json(s)[0]["already_ocred"] and pages_json(s)[0]["route"] == "text" and "original/d.pdf.d/page-0001/fig-1.png" in s.files
+
+
+def test_already_ocred_page_with_few_words_takes_the_image_chain_and_full_gives_links_only(monkeypatch):
+    s, roles, used = reuse_run(monkeypatch, features=("layout-image",), chains=("CADMUS_LAYOUT_IMAGE_CHAIN",), full=True,
+                               boxes=[{**pic(0, 0, 400, 30, 1.0, "title"), "markdown": "# Again"}, pic(50, 40, 250, 150), {**pic(0, 160, 400, 190, 1.0, "table"), "markdown": "| a |"}])
+    md = s.files["parsed/d.pdf.md"].decode()
+    assert roles == [] and used == ["layout_image_chain"] and "# Again" not in md and "| a |" not in md and "![](page-0001/fig-1.png)" in md
+    assert not any("table-1" in k for k in s.files)
+
+
+def test_reocr_ocrs_the_page_again(monkeypatch):
+    monkeypatch.setenv("CADMUS_OCR_REOCR", "1")
+    s, roles, _ = reuse_run(monkeypatch)
+    assert sorted(roles) == ["ocr", "ocr-route"] and "fresh ocr" in s.files["parsed/d.pdf.md"].decode() and "already_ocred" not in pages_json(s)[0]
+
+
+@pytest.mark.parametrize("words", ["too short", ["ab"] * 8])  # 16 characters in 8 objects: separators do not count
+def test_too_little_hidden_text_is_ocred(monkeypatch, words):
+    s, roles, _ = reuse_run(monkeypatch, words=words)
+    assert sorted(roles) == ["ocr", "ocr-route"] and "already_ocred" not in pages_json(s)[0]
+
+
+def test_already_ocred_page_past_the_cap_keeps_its_bitmap_in(monkeypatch):
+    monkeypatch.setattr(ocr, "MAX_PAGES", 0)
+    s, roles, used = reuse_run(monkeypatch, words="many words " * 20)
+    assert roles == [] and used == [] and not any(k.startswith("original/d.pdf.d/") for k in s.files)
+    assert pages_json(s)[0]["already_ocred"]

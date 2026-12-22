@@ -121,9 +121,16 @@ def test_config_env_example_documents_every_admin_facing_variable():
         for f in fs:
             if f.endswith((".py", ".yml", ".sh")) or f == "Dockerfile":
                 used |= set(re.findall(r"CADMUS_[A-Z0-9_]+", open(os.path.join(d, f)).read()))
-    internal = {"CADMUS_URL", "CADMUS_TOKEN", "CADMUS_PROXY_HOST", "CADMUS_REPLICA_ID", "CADMUS_PARSE_SCRATCH", "CADMUS_PARSE_UID_BASE", "CADMUS_PARSE_PORT", "CADMUS_LAYOUT_CHAIN", "CADMUS_LAYOUT_IMAGE_CHAIN"}
+    internal = {"CADMUS_URL", "CADMUS_TOKEN", "CADMUS_PROXY_HOST", "CADMUS_REPLICA_ID", "CADMUS_PARSE_SCRATCH", "CADMUS_PARSE_UID_BASE", "CADMUS_PARSE_PORT", "CADMUS_LAYOUT_CHAIN", "CADMUS_LAYOUT_IMAGE_CHAIN", "CADMUS_OCR_REOCR"}
     is_internal = lambda v: v.endswith("_") or v in internal or re.fullmatch(r"CADMUS_(OCR|OCR_ROUTE|OCR_FRAMES|ASR|CAPTION|LAYOUT|LAYOUT_IMAGE)(_FALLBACK)?(_URL|_TOKEN|_TABLE|_ADMIN_TOKEN|_PORT)?|CADMUS_(ASR|CAPTION)_FALLBACK", v)  # noqa: E731
     documented = set(re.findall(r"^#?(CADMUS_[A-Z0-9_]+)=", open(os.path.join(root, "config.env.example")).read(), re.M))
     assert "CADMUS_PARSE_LIMITS" in used and "CADMUS_OCR_PROFILES" in used  # the scan found the code
     assert {v for v in used if not is_internal(v)} - documented == set()
     assert not [v for v in documented if "_TABLE" in v or v.endswith("_ADMIN_TOKEN")]  # generated, not configuration
+
+
+def test_reocr_is_copied_into_the_ocr_table_only():
+    profiles = json.dumps({"a": {"model": "m", "reocr": True}, "b": {"model": "m"}})
+    env = overlay.overlay({**BASE, "CADMUS_OCR_PROFILES": profiles, "CADMUS_OCR_ROUTE_PROFILES": profiles})["services"]["parser"]["environment"]
+    table = json.loads(env["CADMUS_OCR_TABLE"])
+    assert table["a"]["reocr"] is True and "reocr" not in table["b"] and "reocr" not in env["CADMUS_OCR_ROUTE_TABLE"]

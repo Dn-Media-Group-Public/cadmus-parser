@@ -432,6 +432,8 @@ class Job:
                 chains.setdefault(feature, []).append({"name": profile, "url": p["url"], "token": self.tokens.get(key, p["token"])})
             else:
                 env |= {f"{prefix}_URL": p["url"], f"{prefix}_TOKEN": self.tokens.get(key, p["token"])}
+                if feature == "ocr" and p.get("reocr"):
+                    env["CADMUS_OCR_REOCR"] = "1"
         env |= {CHAINS[f]: json.dumps(c) for f, c in chains.items()}
         return env
 

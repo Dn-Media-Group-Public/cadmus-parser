@@ -1,9 +1,9 @@
 """Scanned pages as page units (docs/implemented-plans/figure-extraction.md). The parent (`documents` for a PDF, `media-markdown` for an image) writes one unit manifest `page-NNNN.json`
-per page ({page, image, prefix, layout}) and runs the chain on it as a synthetic member, the idiom of caption-split; `page-ocr` accepts only those, claims them and leaves its
+per page ({page, image, prefix, layout}; `"ocr": false` and `words` for an already OCRed page) and runs the chain on it as a synthetic member, the idiom of caption-split; `page-ocr` accepts only those, claims them and leaves its
 result (`page.json`: text, how, notes, figures, tables) and the crops in its `ctx.dir()`. It creates no member and no output: the parent assembles the text, and the figure crops
 become real members of the real file, `<pdf>.d/page-0003/fig-1.png`, recursed by the parent in page order. The images of a PDF page (a full-page figure, or each embedded image) are figures too (docs/plans/page-images.md).
 Options `options["page-ocr"]`: max_side (2048), score_min (0.3), min_side (64), min_area_frac (0.01), max_figures (30) per page, max_figure_members per file
-(tightens the answering profile's own cap), workers (4), min_object_cover (0.9), min_stddev (2), router_min_words (20), orient_min_score (0.6), max_black_frac (0.95).
+(tightens the answering profile's own cap), workers (4), min_object_cover (0.9), min_stddev (2), router_min_words (20), ocred_min_words (30), orient_min_score (0.6), max_black_frac (0.95).
 docs/implemented-plans/ocr-models.md: no tiers and no full-page figure for a scan: the router decides (text route or image route) and the layout chain finds the figures."""
 
 import hashlib
@@ -46,7 +46,7 @@ class PageOcr:
         u = _unit_of(file)
         with Image.open(u["image"]) as img:
             img.load()
-            res = ocr.ocr_page(img, ctx.options_of("page-ocr"), ctx.dir(), u["prefix"], u["layout"], bool(u.get("drop_whole")))
+            res = ocr.ocr_page(img, ctx.options_of("page-ocr"), ctx.dir(), u["prefix"], u["layout"], bool(u.get("drop_whole")), u["words"] if u.get("ocr") is False else None)
         with open(os.path.join(ctx.dir(), "page.json"), "w") as f:
             json.dump(res, f)
 
@@ -58,8 +58,9 @@ def capped(file, ctx) -> bool:
 
 # ---- the parent's side --------------------------------------------------------------------------------------------
 
-def run_pages(ctx, sink, file, pages: list, layout_ok: bool, drop_whole: bool = False) -> list:
-    """pages [(number, image path)] -> [page result or None], in order: the units are run in parallel as synthetic members of `file`."""
+def run_pages(ctx, sink, file, pages: list, layout_ok: bool, drop_whole: bool = False, ocred: dict | None = None) -> list:
+    """pages [(number, image path)] -> [page result or None], in order: the units are run in parallel as synthetic members of `file`. `ocred`: {number: word count} of the
+    already OCRed pages, which get layout only."""
     o = {**ocr.PAGE_DEFAULTS, **ctx.options_of("page-ocr")}
     if ctx.options_of("ocr").get("langs"):
         sink.note("ocr: options.ocr.langs is ignored (the models detect the language themselves)")
@@ -67,7 +68,8 @@ def run_pages(ctx, sink, file, pages: list, layout_ok: bool, drop_whole: bool = 
     for n, image in pages:
         name = f"page-{n:04d}.json"
         with open(os.path.join(base, name), "w") as f:
-            json.dump({"page": n, "image": image, "prefix": f"page-{n:04d}", "layout": layout_ok, "drop_whole": drop_whole}, f)
+            skip = {"ocr": False, "words": ocred[n]} if ocred and n in ocred else {}
+            json.dump({"page": n, "image": image, "prefix": f"page-{n:04d}", "layout": layout_ok, "drop_whole": drop_whole, **skip}, f)
         items.append((os.path.join(base, name), name))
     out = []
     for m in ctx.recurse_many(items, workers=int(o["workers"]), synthetic=True):
@@ -125,6 +127,28 @@ def _objects(page) -> list:
     return out
 
 
+def _hidden_text(page) -> list:
+    """The page's hidden text (an OCR layer), one non-empty string per object: text objects in an invisible render mode, or painted before an image that covers their centre. pdfium lists objects in paint order.
+    ponytail: image transparency is not examined, and bounds inside form XObjects are in the form's coordinates."""
+    import ctypes
+
+    import pypdfium2.raw as raw
+
+    textpage, images, out = page.get_textpage(), [], []  # the textpage of this same page instance: pdfium matches the objects by pointer
+    for obj in reversed(list(page.get_objects(filter=(raw.FPDF_PAGEOBJ_TEXT, raw.FPDF_PAGEOBJ_IMAGE), max_depth=15))):
+        l, b, r, t = obj.get_bounds()
+        if obj.type == raw.FPDF_PAGEOBJ_IMAGE:
+            images.append((l, b, r, t))
+        elif (raw.FPDFTextObj_GetTextRenderMode(obj) in (raw.FPDF_TEXTRENDERMODE_INVISIBLE, raw.FPDF_TEXTRENDERMODE_CLIP)
+              or any(x0 <= (l + r) / 2 <= x1 and y0 <= (b + t) / 2 <= y1 for x0, y0, x1, y1 in images)):
+            size = raw.FPDFTextObj_GetText(obj, textpage, None, 0)  # bytes of UTF-16LE, the NUL included
+            buf = ctypes.create_string_buffer(size)
+            raw.FPDFTextObj_GetText(obj, textpage, ctypes.cast(buf, ctypes.POINTER(raw.FPDF_WCHAR)), size)
+            if piece := buf.raw.decode("utf-16-le", "replace").rstrip("\0").strip():
+                out.append(piece)
+    return out[::-1]
+
+
 def _coverage(boxes: list, size: tuple) -> float:
     """The union area of the boxes / the page area, on a coarse mask (tiles that overlap count once)."""
     from PIL import Image, ImageDraw
@@ -180,7 +204,8 @@ def _candidates(n: int, size: tuple, cands: list, start: int, o: dict, seen: set
 
 def pdf_markdown(raw: bytes, path: str, text: str, sink, ctx, file) -> str:
     """`text` is markitdown's output for the PDF; returns what parsed/<path>.md should hold. docs/plans/page-images.md: a page with no text layer, or one whose image objects cover
-    `min_object_cover` of it (a scan), is OCRed as a page unit (the OCR text after the text layer's); every image object of a page that is not a scan is extracted on its own. The figures become members of the PDF. With nothing to OCR, markitdown's output stands."""
+    `min_object_cover` of it (a scan), is OCRed as a page unit (the OCR text after the text layer's), except a scan that already has hidden text (unless the profile says
+    `reocr`): that one gets the layout chain only; every image object of a page that is not a scan is extracted on its own. The figures become members of the PDF. With nothing to OCR, markitdown's output stands."""
     import pypdfium2
 
     o = {**ocr.PAGE_DEFAULTS, **ctx.options_of("page-ocr")}
@@ -197,8 +222,19 @@ def pdf_markdown(raw: bytes, path: str, text: str, sink, ctx, file) -> str:
         if cover[n] >= float(o["min_object_cover"]):
             dominant.add(n)
     layer = {n: len(t.strip()) >= ocr.MIN_CHARS for n, t in enumerate(pages, 1)}
+    ocred = {}  # already OCRed scans -> words of their hidden text
+    if os.environ.get("CADMUS_OCR_REOCR") != "1":
+        for n in sorted(dominant):
+            try:
+                hidden = _hidden_text(pdf[n - 1])
+            except Exception:  # noqa: BLE001  unreadable: OCRed as usual
+                continue
+            if sum(map(len, hidden)) >= ocr.MIN_CHARS:  # characters of the objects, no separators
+                ocred[n] = ocr.count_words(" ".join(hidden))
+    boxes = want_layout(ctx, file)
+    idle = {n for n, words in ocred.items() if not (boxes and layout.enabled(ocr.ocred_kind(words, o)))}  # nothing to do on them: not rendered
     # ponytail: with any OCRed page the document is rebuilt from pdfium's per-page text (markitdown's formatting is lost); fine for scans
-    wanted = [n for n in range(1, len(pages) + 1) if not layer[n] or n in dominant]
+    wanted = [n for n in range(1, len(pages) + 1) if (not layer[n] or n in dominant) and n not in idle]
     scanned, skipped = wanted[:ocr.MAX_PAGES], set(wanted[ocr.MAX_PAGES:])  # the cap limits what is OCRed, never what is output
     if skipped:
         sink.note(f"{path}: ocr page cap ({ocr.MAX_PAGES}): {len(skipped)} pages not OCRed")
@@ -210,12 +246,17 @@ def pdf_markdown(raw: bytes, path: str, text: str, sink, ctx, file) -> str:
         image = os.path.join(base, f"page-{n:04d}.png")
         pdf[n - 1].render(scale=ocr.DPI / 72).to_pil().save(image, "PNG")
         units.append((n, image))
-    got = dict(zip(scanned, run_pages(ctx, sink, file, units, want_layout(ctx, file)))) if units else {}
+    got = dict(zip(scanned, run_pages(ctx, sink, file, units, boxes, ocred=ocred))) if units else {}
     seen, records, results, out = set(), {}, [], []
     for n in range(1, len(pages) + 1):
         res, pg = got.get(n), pdf[n - 1]
         size = (round(pg.get_width() * ocr.DPI / 72), round(pg.get_height() * ocr.DPI / 72))
-        if n in got:
+        if n in ocred:
+            sink.note(f"{path}: page {n} already OCRed: not re-OCRed")
+            if n in got and res is None:
+                sink.note(f"{path}: page {n} layout failed")
+            out.append(f"\n\n<!-- page {n} -->\n" + "\n\n".join(x for x in (pages[n - 1], res["text"] if res else "") if x))
+        elif n in got:
             if res is None:
                 sink.note(f"{path}: page {n} ocr failed")
             else:
@@ -226,13 +267,14 @@ def pdf_markdown(raw: bytes, path: str, text: str, sink, ctx, file) -> str:
             out.append(f"\n\n<!-- page {n} -->\n{pages[n - 1]}")
         res = res or {"notes": [], "figures": [], "redactions": [], "tables": [], "profile": None, "engine": None, "max_figure_members": None, "size": list(size), "route": None, "words": None,
                       "ocr_failed": False, "layout_failed": False}
-        if n not in dominant or n in skipped:  # an OCRed scan's figures are the layout chain's boxes; any other page's are its image objects at native resolution
+        if n not in dominant or (n in skipped and n not in ocred):  # an OCRed scan's figures are the layout chain's boxes; any other page's are its image objects at native resolution
             figs, recs = _candidates(n, size, [("object", b, lambda ob=ob: _pixels(ob)) for b, ob in objs[n][:int(o["max_figures"])]], len(res["figures"]) + 1, o, seen, base, sink, path)
             res["figures"] = res["figures"] + figs
         else:
             recs = [{"kind": "redaction", "member": None, "skipped": None, "bbox": it["bbox"]} for it in res.get("redactions") or []]
-        if n in got or recs:
-            records[n] = {"page": n, "coverage": round(cover[n], 4), "route": res["route"], "words": res["words"], "ocr_failed": res["ocr_failed"], "layout_failed": res["layout_failed"], "candidates": recs}
+        if n in got or recs or n in ocred:
+            records[n] = {"page": n, "coverage": round(cover[n], 4), "route": res["route"], "words": res["words"], "ocr_failed": res["ocr_failed"], "layout_failed": res["layout_failed"], "candidates": recs,
+                          **({"already_ocred": True} if n in ocred else {})}
         results.append(res)
     kept = emit_figures(ctx, sink, file, [(n, None) for n in range(1, len(pages) + 1)], results)
     for r in records.values():
@@ -241,8 +283,8 @@ def pdf_markdown(raw: bytes, path: str, text: str, sink, ctx, file) -> str:
                 c["member"], c["skipped"] = None, "cap"
     if records:
         sink.put_bytes(f"images/{file.rel}/pages.json", json.dumps(list(records.values())).encode(), "application/json")
-    if not scanned:
-        return text  # a text layer everywhere and no scan: markitdown's output stands
+    if all(n in ocred and not (got[n] or {}).get("text") for n in scanned):
+        return text  # nothing OCRed and no figure link to add: markitdown's output stands
     return "".join(out).strip()
 
 

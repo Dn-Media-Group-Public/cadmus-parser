@@ -135,7 +135,7 @@ See also: [Plan: Env-only configuration](implemented-plans/env-only-config.md)
 | `CADMUS_PROXY_HOST` | parser | `host:port` of the proxy (stack file: `blob-sidecar:3128`) |
 | `CADMUS_PROXY_ALLOW` | blob-sidecar | `host:port` exceptions to "public internet only" |
 | `CADMUS_PARSE_BLOB_OPTIONS` | parser | JSON fsspec options merged under every credential (endpoint ...); **no secrets** |
-| `CADMUS_OCR_PROFILES` | ocr-sidecar (overlay builder) | JSON `{profile: {base_url, model, auth, ...}}`: the real definition of the engine; a sidecar exists when this is set. The parser's `CADMUS_OCR_TABLE` `{profile: {url, token, admin_token}}` is generated from it |
+| `CADMUS_OCR_PROFILES` | ocr-sidecar (overlay builder) | JSON `{profile: {base_url, model, auth, ...}}`: the real definition of the engine; a sidecar exists when this is set. `reocr` (boolean, default `false`): OCR scanned PDF pages again that already have a hidden text layer (see [Images of PDF pages](#images-of-pdf-pages)). The parser's `CADMUS_OCR_TABLE` `{profile: {url, token, admin_token, reocr?}}` is generated from it (a table you write yourself sets `reocr` there). See also: [Plan: Skip already OCRed pages](implemented-plans/skip-already-ocred-pages.md) |
 | `CADMUS_PARSE_USAGE_MAX_CALLS` | parser, sidecars | most usage records kept per job (default 20000) |
 | `CADMUS_<F>_ADMIN_TOKEN` | sidecars | derived by the overlay (usage reporting); not set by you |
 | `CADMUS_ASR_PROFILES`, `CADMUS_ASR_MAX_BODY`, `CADMUS_ASR_TIMEOUT` | asr-sidecar | its own profile table (see ASR below), usage reporting, caps |
@@ -293,7 +293,7 @@ decides which profiles exist, the default chain and the allowed set (`LAYOUT_*` 
 
 Options, `options["page-ocr"]`: `max_side` (2048, the page is downscaled for the models; crops are cut from the full-resolution page), `score_min` (0.3), `min_side` (64 px),
 `min_area_frac` (0.01 of the page), `whole_frac` (0.95; for a standalone image file, not a PDF page: a figure covering this much of it is not extracted, it would be a re-encoded copy of the file), `max_figures` (30 per page), `max_figure_members` (per file; tightens the answering profile's own cap: `yolo-onnx` 2000, `docling-serve` 1000, `mineru` 1000, `openai-vlm` 200),
-`workers` (4), `router_min_words` (20), `orient_min_score` (0.6), `max_black_frac` (0.95), `dark` (16).
+`workers` (4), `router_min_words` (20), `ocred_min_words` (30; see [Images of PDF pages](#images-of-pdf-pages)), `orient_min_score` (0.6), `max_black_frac` (0.95), `dark` (16).
 
 Output: the crops are members of the real file, `doc.pdf.d/page-0003/fig-1.png` (`page-0001/…` for an image), in page order; `members` keeps each crop as
 `original/<rel>`. `figures/<file.rel>/figures.json` (when anything was found): `[{"page", "label": "picture|table", "kind"? ("redaction"), "member" (null when not extracted), "bbox" [x0, y0, x1, y1] in pixels of the
@@ -304,15 +304,25 @@ full-resolution page, "page_size", "score", "profile", "engine"}]`. Notes name t
 
 **OCR page cap.** `CADMUS_OCR_MAX_PAGES` limits which pages are OCRed, not which pages are output. A page past it keeps its text layer (nothing if it has none), its image objects
 are extracted as on any page (also a full-page scan), and images extracted from a page that would have been OCRed are not OCRed either. A note and a `warnings` entry in `status.json` give the number of
-pages not OCRed. See also: [Plan: Bulk parsing fixes](implemented-plans/bulk-parsing-fixes.md)
+pages not OCRed. An already OCRed page (below) counts against the cap when it runs layout; past the cap it keeps its text and, unlike other scans, its full-page bitmap is not extracted.
+See also: [Plan: Bulk parsing fixes](implemented-plans/bulk-parsing-fixes.md), [Plan: Skip already OCRed pages](implemented-plans/skip-already-ocred-pages.md)
 
 Per page: (1) a text layer's pdfium text is always the page text. (2) When the union of the page's image objects covers at least `min_object_cover` (0.9) of it, the page is a
-scan: it is OCRed (also with a text layer; the OCR text is appended to the layer text, not de-duplicated) through the page flow above; there are no tiers and no full-page figure: a photo page gets the
+scan: it is OCRed, unless it is already OCRed (below) (also with a text layer; the OCR text is appended to the layer text, not de-duplicated) through the page flow above; there are no tiers and no full-page figure: a photo page gets the
 boxes of the image route (a whole-page box when it is a whole-page photo). (3) Every embedded image object of a non-scan page is extracted on its own at native resolution, text layer or not. All of them are figure members
 (`label: "picture"`), captioned by the normal image chain when `caption` is on. Filtered out, with a note: area below `min_area_frac`, blank (pixel stddev below `min_stddev`, 2), a repeat within the file.
-`max_figures` and `max_figure_members` apply. `images/<file.rel>/pages.json`: `[{"page", "coverage", "route": "text|image"|null, "words", "ocr_failed", "layout_failed", "candidates": [{"kind": "object|redaction", "member",
-"skipped": null|"small"|"blank"|"duplicate"|"extract-failed"|"cap", "bbox"? (redactions)}]}]`.
-See also: [Plan: Page images](implemented-plans/page-images.md), [Plan: MinerU + LightOn OCR](implemented-plans/ocr-models.md)
+`max_figures` and `max_figure_members` apply.
+
+**Already OCRed pages.** A scan page is already OCRed when its **hidden** text has at least `CADMUS_OCR_MIN_CHARS` (20) characters: text in an invisible render mode, or visible text behind an image
+(visible text on top, such as a stamp, does not count). Unless the `ocr` profile has `reocr: true`, such a page gets no `ocr` and no `ocr-route` call. Its text is the existing text layer followed by the figure links.
+The layout chain (figures, tables, redactions) still runs: `layout` when the hidden text has at least `ocred_min_words` (30) words, else `layout-image`. A `full` layout profile contributes only figure links
+(its Markdown, tables included, is dropped). Without that chain the page is not rendered and yields no figures. The page is still a scan: its full-page bitmap is not extracted.
+A note says `page N already OCRed: not re-OCRed`. Images and video frames are unaffected. A bad OCR layer is kept: `reocr` is the way out. Image transparency is not examined,
+so text under a transparent overlay (a watermark on a born-digital page) counts as hidden; bounds of objects inside form XObjects are in the form's coordinates.
+
+`images/<file.rel>/pages.json`: `[{"page", "coverage", "route": "text|image"|null, "words", "ocr_failed", "layout_failed", "candidates": [{"kind": "object|redaction", "member",
+"skipped": null|"small"|"blank"|"duplicate"|"extract-failed"|"cap", "bbox"? (redactions)}], "already_ocred"? (true)}]`.
+See also: [Plan: Page images](implemented-plans/page-images.md), [Plan: MinerU + LightOn OCR](implemented-plans/ocr-models.md), [Plan: Skip already OCRed pages](implemented-plans/skip-already-ocred-pages.md)
 
 The `layout-sidecar` profile table (`CADMUS_LAYOUT_PROFILES`): `{name: {engine: yolo-onnx|docling-serve|openai-vlm|mineru, escalate_below?, max_figure_members?, ...}}` with `yolo-onnx`: `model_path` (a file in the image: weights are baked in at build time), `score_min?`, `input_size?`,
 `classes?`, `label_map?`; `docling-serve`: `base_url` (directly, or a LiteLLM pass-through route), `auth`, `mode: layout|full`, `lang_map?`; `openai-vlm`: `base_url`, `model`, `auth`, `prompt?`, `format: json|doctags`, `max_tokens?`; `mineru`: `base_url`, `model`, `auth` (the OpenAI-compatible server of MinerU2.5; layout pass only).

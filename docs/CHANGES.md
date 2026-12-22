@@ -1,5 +1,13 @@
 # Changes and migration
 
+## Skip already OCRed pages
+
+See also: [Plan: Skip already OCRed pages](implemented-plans/skip-already-ocred-pages.md).
+
+- **Changed default:** a scanned PDF page that already has a hidden text layer is no longer OCRed again; it gets the layout chain only. Set `reocr: true` on the `ocr` profile for the old behaviour.
+- New: `options["page-ocr"]["ocred_min_words"]` (30); `already_ocred` in `images/<rel>/pages.json`.
+- Rebuild the parser image and regenerate the overlay.
+
 ## Upstream overflow retry
 
 See also: [Plan: Upstream overflow retry](implemented-plans/upstream-overflow-retry.md).

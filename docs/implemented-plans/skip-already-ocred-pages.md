@@ -1,6 +1,6 @@
 # Skip OCR on PDF pages that are already OCRed
 
-**Status: DRAFT.** All items under "Decisions" were agreed in discussion.
+**Status: implemented.** All items under "Decisions" were agreed in discussion.
 
 ## Problem / Goal
 
