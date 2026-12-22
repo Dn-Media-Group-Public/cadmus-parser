@@ -414,3 +414,12 @@ def test_pages_past_the_ocr_cap_keep_their_text_and_are_not_ocred(monkeypatch):
     assert "original/d.pdf.d/page-0003/fig-1.png" in s.files  # the image objects of a skipped page are still extracted
     assert "media/d.pdf.d/page-0003/fig-1.png/thumb.jpg" in s.files
     assert sorted(ocred) == ["page-0001", "page-0002"]  # and not OCRed as members either
+
+
+def test_whole_image_box_dropped_only_for_image_files():
+    from cadmus_parser_server import ocr
+
+    boxes = [{"label": "picture", "bbox": [0, 0, 1169, 413], "score": 0.9}, {"label": "picture", "bbox": [100, 50, 400, 300], "score": 0.9}]
+    o = dict(ocr.PAGE_DEFAULTS)
+    assert len(ocr._kept_pictures(boxes, (1, 1), (1170, 413), o)) == 2  # a PDF page keeps a whole-page figure
+    assert len(ocr._kept_pictures(boxes, (1, 1), (1170, 413), o, drop_whole=True)) == 1  # a standalone image does not
