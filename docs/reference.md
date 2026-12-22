@@ -32,8 +32,10 @@ address of the connection the POST arrived on). Cache `(id, owner)` for renewals
 
 `{"id": "<job id>", "options": {"<url>": {...storage_options...}}}`, sent to the `owner` address. Each key must equal the job's `input.url` or `output.url`
 exactly as posted (otherwise 400); that side's credential is replaced, in memory. `200`; `404` unknown job (or the replica does not own it); `410` finished.
-The wrapper opens its filesystem per file transfer, so every pull and every upload part uses the newest credential. A job that stops receiving renewals fails
+The wrapper keeps one filesystem per side and replaces it on renewal, so every operation started after a renewal uses the newest credential. A job that stops receiving renewals fails
 when its current credential expires.
+
+See also: [Plan: One filesystem per side of a job](implemented-plans/per-side-filesystem.md).
 
 ### `GET /version`, `GET /health`
 

@@ -319,7 +319,20 @@ def test_each_side_has_its_own_credential_and_the_blob_options_are_merged_under(
     assert {(u == j.input, o["tok"]) for u, o in calls} == {(True, "in-1"), (False, "out-1")}  # a credential never crosses to the other side
 
 
-def test_renew_replaces_credentials_per_transfer_and_answers_404_410_400(service, monkeypatch):
+def test_one_filesystem_per_side_however_many_transfers_and_heartbeats(service, monkeypatch):
+    s = service(parser_cmd=hostile("".join(f"open(jobdir + '/out/parsed/{n}', 'wb').write(b'x')\n" + rec(**{"in": ["a.md"], "path": f"parsed/{n}", "content_type": "a/b"}) + "\n"
+                                           for n in "abc") + "time.sleep(1)"), heartbeat=0.1)
+    calls = seen_options(s, monkeypatch)
+    beats = []
+    real = wrapper.Job.status
+    monkeypatch.setattr(wrapper.Job, "status", lambda self, status, *a: (beats.append(status), real(self, status, *a))[1])
+    j = s.job({"a.md": b"# a", "b.md": b"# b"})
+    assert j.post().status_code == 202 and j.wait()["status"] == "done" and len(j.outputs()) == 3
+    assert beats.count("running") > 3  # the 202's write and several heartbeats
+    assert sorted(u for u, _ in calls) == [j.input, j.output]
+
+
+def test_renew_replaces_credentials_and_answers_404_410_400(service, monkeypatch):
     s = service(parser_cmd=hostile("time.sleep(1.5)"), heartbeat=0.2)
     calls = seen_options(s, monkeypatch)
     j = s.job({"a.md": b"# a"})
@@ -342,7 +355,7 @@ def test_renew_replaces_credentials_per_transfer_and_answers_404_410_400(service
         time.sleep(0.05)
     assert renew(id=jid, options={}).status_code == 410 and renew(id=jid, options={}).json()["error"]
     # the status writes of the heartbeat and the final index/status used the renewed output credential
-    assert [o["tok"] for u, o in calls if u == j.output][-1] == "out-2"
+    assert [o["tok"] for u, o in calls if u == j.output] == ["out-1", "out-2"]  # built once, and once more after the renewal
 
 
 def test_a_credential_error_when_listing_fails_the_job_clearly(service, monkeypatch):

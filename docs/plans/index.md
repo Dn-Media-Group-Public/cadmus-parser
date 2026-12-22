@@ -1,7 +1,6 @@
 # Plans
 
 Unimplemented feature plans. Each is a draft until the maintainers agree it; "Open questions" lists what still needs a decision.
-- [per-side-filesystem](per-side-filesystem.md) — the wrapper keeps one filesystem per side of a job instead of building one per storage operation
 
 They were written for the article-graph consumer (its `docs/plans/cadmus-parsing.md`, which depends on all of them) but are written as general cadmus features.
 

@@ -314,24 +314,25 @@ class Side:
     """One end of a job: a base URL and the credential for it, replaceable while the job runs (the client renews it)."""
 
     def __init__(self, w: "Wrapper", url: str, options: dict):
-        self.w, self.url, self._options, self.lock = w, url, options, threading.Lock()
+        self.w, self.url, self._options, self._fs, self.lock = w, url, options, None, threading.Lock()
 
     def set(self, options: dict) -> None:
         with self.lock:
-            self._options = options
+            self._options, self._fs = options, None
 
     def fs(self):
-        """A filesystem with the newest credential and the path of the base in it; one per file transfer, never kept."""
+        """(filesystem, path of the base in it) with the newest credential: built once, replaced on renewal. Ask for each operation, never hold it."""
         with self.lock:
-            opts = self._options
-        return self.w.fs(self.url, opts)
+            if self._fs is None:
+                self._fs = self.w.fs(self.url, self._options)
+            return self._fs
 
 
 class Job:
-    def __init__(self, w: "Wrapper", slot: int, body: dict):
+    def __init__(self, w: "Wrapper", slot: int, body: dict, output: Side):
         self.w, self.slot, self.req, self.id = w, slot, body, secrets.token_urlsafe(16)
         self.input = Side(w, body["input"]["url"], body["input"].get("options") or {})
-        self.output = Side(w, body["output"]["url"], body["output"].get("options") or {})
+        self.output = output
         self.key = body["output"]["url"].rstrip("/")  # the job's identity
         self.timed_out, self.total, self.notes, self.paths, self.worker_error, self.limited = False, 0, [], set(), None, None
         self.warnings: list = []
@@ -410,7 +411,7 @@ class Job:
         sizes = {}
         os.makedirs(os.path.join(indir, "tree"))
         for rel in names:
-            fs, base = self.input.fs()  # per transfer: the newest credential
+            fs, base = self.input.fs()
             src = base.rstrip("/") if self.single else f"{base.rstrip('/')}/{rel}"
             dest = os.path.join(indir, "tree", rel)
             os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -467,7 +468,7 @@ class Job:
             self.total += st.st_size  # the size comes from our own fstat, never from the record
             if cap and self.total > cap:
                 raise ProtocolError("output too big")
-            fs, base = self.output.fs()  # per transfer: the newest credential
+            fs, base = self.output.fs()
             with os.fdopen(fd, "rb", closefd=False) as src, fs.open(f"{base.rstrip('/')}/{rel}", "wb") as dst:
                 shutil.copyfileobj(src, dst, 1 << 20)
             os.unlink(name, dir_fd=dfd)
@@ -685,11 +686,11 @@ class Wrapper:
             opts["session_kwargs"] = {"trust_env": True}  # gcsfs (aiohttp) ignores HTTP(S)_PROXY, the only way out of this container, unless told to look
         return fsspec.core.url_to_fs(url, use_listings_cache=False, **opts)
 
-    def read_status(self, url: str, creds: dict) -> dict:
-        key = url.rstrip("/")
+    def read_status(self, side: Side) -> dict:
+        key = side.url.rstrip("/")
         s = self.memory.get(key)
         if s is None:
-            fs, base = self.fs(url, creds)
+            fs, base = side.fs()
             try:
                 s = json.loads(fs.cat_file(f"{base.rstrip('/')}/status.json"))
             except FileNotFoundError:
@@ -744,8 +745,9 @@ def make_app(cfg: Config) -> Starlette:
         for feature, profile in features.items():
             if feature not in CHAINS and profile not in cfg.profiles.get(feature, {}):
                 return error(400, f"unknown {feature} profile")
+        output = Side(w, body["output"]["url"], body["output"].get("options") or {})
         try:
-            cur = await asyncio.to_thread(w.read_status, body["output"]["url"], body["output"].get("options") or {})  # a stale heartbeat reads as failed: restarted
+            cur = await asyncio.to_thread(w.read_status, output)  # a stale heartbeat reads as failed: restarted
         except Exception as e:  # noqa: BLE001
             return error(400, f"storage credential rejected ({type(e).__name__})")
         if cur["status"] == "running":
@@ -753,7 +755,7 @@ def make_app(cfg: Config) -> Starlette:
         if (slot := w.pool.acquire()) is None:
             return error(503, "no free parser")
         try:
-            job = Job(w, slot, body)
+            job = Job(w, slot, body, output)
             await asyncio.to_thread(job.status, "running")
             fs, base = job.output.fs()  # the status of a job nobody can read is not a job: the output base must be writable now
             await asyncio.to_thread(fs.cat_file, f"{base.rstrip('/')}/status.json")
