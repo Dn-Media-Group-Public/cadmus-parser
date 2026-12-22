@@ -8,3 +8,4 @@ Implementation order: `processor-handoff` (done: [implemented](../implemented-pl
 `figure-extraction` is done: [implemented](../implemented-plans/figure-extraction.md). `thin-sidecars` is done: [implemented](../implemented-plans/thin-sidecars.md). The `oauth2-upstream-auth` plan is done: [implemented](../implemented-plans/oauth2-upstream-auth.md). `page-images` is done: [implemented](../implemented-plans/page-images.md).
 
 - [media-markdown](media-markdown.md) — combined time-interleaved `parsed/<path>.md` for images, video and audio from ASR, captions and frame OCR
+- [skip-already-ocred-pages](skip-already-ocred-pages.md) — no re-OCR of PDF pages that already carry a hidden OCR text layer (profile setting `reocr` to force it)
